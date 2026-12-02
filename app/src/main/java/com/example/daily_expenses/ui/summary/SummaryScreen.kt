@@ -4,14 +4,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -69,16 +77,21 @@ fun SummaryScreen(
     LaunchedEffect(selectedMonth, investSorted, budgetPlan.investmentSortedAt, budgetVersion) {
         summaryViewModel.selectMonth(selectedMonth.year, selectedMonth.month)
         summaryViewModel.setInvestmentSortedAmount(investSorted, budgetPlan.investmentSortedAt)
-        summaryViewModel.setPastMonthInvestmentProvider(budgetVersion) { year, month, loggedIncome ->
+        summaryViewModel.setPastMonthInvestmentProvider(
+            revision = budgetVersion,
+            sortedMonthsProvider = { homeViewModel.getSortedInvestmentMonths() }
+        ) { year, month, loggedIncome ->
             homeViewModel.getSortedInvestmentForMonth(year, month, loggedIncome)
         }
     }
 
     val summary by summaryViewModel.monthlySummary.collectAsState()
     val pastMonths by summaryViewModel.pastMonths.collectAsState()
+    val milestones by summaryViewModel.allTimeMilestones.collectAsState()
     val extras = SpendlyThemeExtras.colors
 
     var showTransactionsDialog by remember { mutableStateOf(false) }
+    var initialCategoryFilter by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -137,7 +150,10 @@ fun SummaryScreen(
             // ── 1. Spent this month Card (Tap to view monthly transactions) ─
             item {
                 Surface(
-                    onClick = { showTransactionsDialog = true },
+                    onClick = {
+                        initialCategoryFilter = null
+                        showTransactionsDialog = true
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -184,7 +200,11 @@ fun SummaryScreen(
             item {
                 ByCategoryDonutCard(
                     categoryTotals = summary.categoryTotals,
-                    palette = extras.categories
+                    palette = extras.categories,
+                    onCategoryClick = { category ->
+                        initialCategoryFilter = category
+                        showTransactionsDialog = true
+                    }
                 )
             }
 
@@ -196,6 +216,13 @@ fun SummaryScreen(
                     wantsSorted = wantsSorted,
                     investSorted = investSorted
                 )
+            }
+
+            // ── 4. All-Time Investment & Sadaqah Milestones ─────────────────
+            if (milestones.totalInvested > 0.0 || milestones.totalSadaqah > 0.0) {
+                item {
+                    AllTimeMilestonesCard(milestones = milestones)
+                }
             }
 
             // ── 4. Past months Section ──────────────────────────────────────
@@ -224,12 +251,17 @@ fun SummaryScreen(
     if (showTransactionsDialog) {
         MonthlyTransactionsScreenDialog(
             monthName = selectedMonth.shortMonthName,
-            totalSpent = summary.totalAmount,
             transactions = summary.transactions,
-            onDismiss = { showTransactionsDialog = false },
+            initialCategory = initialCategoryFilter,
+            categoryMapper = { summaryViewModel.categoryForTransaction(it) },
+            onDismiss = {
+                showTransactionsDialog = false
+                initialCategoryFilter = null
+            },
             onEditExpense = { expense ->
                 if (expense.bucket != "Investment") {
                     showTransactionsDialog = false
+                    initialCategoryFilter = null
                     homeViewModel.setEditingExpense(expense)
                 }
             },
@@ -247,13 +279,44 @@ fun SummaryScreen(
 @Composable
 private fun MonthlyTransactionsScreenDialog(
     monthName: String,
-    totalSpent: Double,
     transactions: List<Expense>,
+    initialCategory: String? = null,
+    categoryMapper: (Expense) -> String,
     onDismiss: () -> Unit,
     onEditExpense: (Expense) -> Unit,
     onDeleteExpense: (Expense) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()) }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val availableCategories = remember(transactions) {
+        transactions
+            .groupBy { categoryMapper(it) }
+            .entries
+            .sortedByDescending { entry -> entry.value.sumOf { it.amount } }
+            .map { it.key }
+    }
+
+    val filteredTransactions = remember(transactions, selectedCategory, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        transactions.filter { item ->
+            val mappedCategory = categoryMapper(item)
+            val matchesCategory = selectedCategory == null ||
+                mappedCategory.equals(selectedCategory, ignoreCase = true)
+            val matchesQuery = q.isEmpty() ||
+                item.category.lowercase().contains(q) ||
+                item.description.lowercase().contains(q) ||
+                mappedCategory.lowercase().contains(q) ||
+                item.bucket.lowercase().contains(q)
+            matchesCategory && matchesQuery
+        }
+    }
+
+    val displayedTotal = remember(filteredTransactions) {
+        filteredTransactions.sumOf { it.amount }
+    }
+    val isFiltered = selectedCategory != null || searchQuery.isNotBlank()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -306,14 +369,19 @@ private fun MonthlyTransactionsScreenDialog(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
+                    val headerLabel = when {
+                        selectedCategory != null -> "Spent on $selectedCategory in $monthName"
+                        searchQuery.isNotBlank() -> "Matching in $monthName"
+                        else -> "Spent in $monthName"
+                    }
                     Text(
-                        text = "Spent in $monthName",
+                        text = headerLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "₦${formatAmount(totalSpent)}",
+                        text = "₦${formatAmount(displayedTotal)}",
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontSize = 34.sp,
                             fontWeight = FontWeight.Bold
@@ -321,18 +389,136 @@ private fun MonthlyTransactionsScreenDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val countText = if (isFiltered) {
+                        "${filteredTransactions.size} of ${transactions.size} transaction${if (transactions.size != 1) "s" else ""}"
+                    } else {
+                        "${transactions.size} transaction${if (transactions.size != 1) "s" else ""}"
+                    }
                     Text(
-                        text = "${transactions.size} transaction${if (transactions.size != 1) "s" else ""}",
+                        text = countText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // ── Search Bar ──────────────────────────────────────────────────
+            if (transactions.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "Search transactions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            decorationBox = { innerTextField ->
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search notes or categories...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            }
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .clickable { searchQuery = "" }
+                            )
+                        }
+                    }
+                }
+
+                // ── Category Filter Chips ───────────────────────────────────
+                if (availableCategories.size > 1) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val allSelected = selectedCategory == null
+                        Surface(
+                            onClick = { selectedCategory = null },
+                            shape = RoundedCornerShape(100.dp),
+                            color = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        ) {
+                            Text(
+                                text = "All",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+
+                        availableCategories.forEach { cat ->
+                            val isSelected = selectedCategory.equals(cat, ignoreCase = true)
+                            Surface(
+                                onClick = {
+                                    selectedCategory = if (isSelected) null else cat
+                                },
+                                shape = RoundedCornerShape(100.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                )
+                            ) {
+                                Text(
+                                    text = cat,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // ── Transactions List Card ──────────────────────────────────────
-            if (transactions.isEmpty()) {
+            if (filteredTransactions.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -340,7 +526,11 @@ private fun MonthlyTransactionsScreenDialog(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Text(
-                        text = "No transactions logged for $monthName yet.",
+                        text = if (isFiltered) {
+                            "No matching transactions found."
+                        } else {
+                            "No transactions logged for $monthName yet."
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -362,7 +552,7 @@ private fun MonthlyTransactionsScreenDialog(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                transactions.forEachIndexed { index, item ->
+                                filteredTransactions.forEachIndexed { index, item ->
                                     val dateStr = if (item.date > 0L) dateFormat.format(Date(item.date)) else ""
                                     val bucketLabel = when (item.bucket) {
                                         "Expense" -> "Daily"
@@ -448,7 +638,7 @@ private fun MonthlyTransactionsScreenDialog(
                                         }
                                     }
 
-                                    if (index < transactions.lastIndex) {
+                                    if (index < filteredTransactions.lastIndex) {
                                         HorizontalDivider(
                                             color = MaterialTheme.colorScheme.outline,
                                             thickness = 1.dp
@@ -467,7 +657,8 @@ private fun MonthlyTransactionsScreenDialog(
 @Composable
 private fun ByCategoryDonutCard(
     categoryTotals: List<CategorySpend>,
-    palette: List<Color>
+    palette: List<Color>,
+    onCategoryClick: (String) -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -476,11 +667,24 @@ private fun ByCategoryDonutCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = "By category",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "By category",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (categoryTotals.isNotEmpty()) {
+                    Text(
+                        text = "Tap to filter",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -537,17 +741,22 @@ private fun ByCategoryDonutCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     categoryTotals.forEachIndexed { idx, item ->
                         val dotColor = palette.getOrElse(idx % palette.size) { MaterialTheme.colorScheme.primary }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onCategoryClick(item.category) }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -558,7 +767,9 @@ private fun ByCategoryDonutCard(
                                 Text(
                                     text = item.category,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -574,8 +785,147 @@ private fun ByCategoryDonutCard(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Filter ${item.category}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AllTimeMilestonesCard(
+    milestones: AllTimeMilestones
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "All-time milestones",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Since Nov 2026",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Savings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Total invested",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "₦${formatAmount(milestones.totalInvested)}",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (milestones.monthsInvested == 1) {
+                                "1 month sorted"
+                            } else {
+                                "${milestones.monthsInvested} months sorted"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.VolunteerActivism,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Total Sadaqah",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "₦${formatAmount(milestones.totalSadaqah)}",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (milestones.sadaqahCount == 1) {
+                                "1 time given"
+                            } else {
+                                "${milestones.sadaqahCount} times given"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

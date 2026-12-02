@@ -4,12 +4,18 @@ import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.local.ExpenseDao
 import com.example.daily_expenses.data.model.CategoryHelper
 import com.example.daily_expenses.data.repository.ExpenseRepository
+import com.example.daily_expenses.notifications.computeNextReminderTriggerMillis
+import com.example.daily_expenses.notifications.formatReminderTime
 import com.example.daily_expenses.ui.home.IslamicQuotesProvider
 import com.example.daily_expenses.ui.home.MonthYear
 import com.example.daily_expenses.ui.home.MonthlyBudgetPlan
+import com.example.daily_expenses.ui.home.RecurringNeedTemplate
 import com.example.daily_expenses.ui.home.SelectedDay
 import com.example.daily_expenses.ui.home.calculateWantsAndNeedsAllocation
+import com.example.daily_expenses.ui.home.decodeRecurringNeeds
+import com.example.daily_expenses.ui.home.encodeRecurringNeeds
 import com.example.daily_expenses.ui.home.greetingForHour
+import com.example.daily_expenses.ui.home.isCurrentOrFutureMonth
 import com.example.daily_expenses.ui.summary.SummaryViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -489,5 +495,163 @@ class SpendlyFeaturesTest {
         val decItems = repository.getExpensesForMonth(2026, Calendar.DECEMBER).first()
         val decSummary = summaryViewModel.buildSummary(decItems, investmentSortedAmount = 0.0)
         assertEquals(0.0, decSummary.totalAmount, 0.001)
+    }
+
+    // ─── 10. Personal Care Category & Migration Matching ────────────────────
+
+    @Test
+    fun `Personal Care category and hygiene items deduct from Needs without false positives`() {
+        assertTrue(CategoryHelper.predefinedCategories.contains("Personal Care"))
+
+        val hairExpense = Expense(amount = 1_000.0, category = "Other", description = "Hair", bucket = "Expense")
+        val shampooExpense = Expense(amount = 3_500.0, category = "Other", description = "Shampoo & conditioner", bucket = "Expense")
+        val skincareExpense = Expense(amount = 5_000.0, category = "Skincare", description = "Part payment", bucket = "Wants")
+        val directPersonalCare = Expense(amount = 2_000.0, category = "Personal Care", description = "Soap & toothpaste", bucket = "Expense")
+        val chairExpense = Expense(amount = 15_000.0, category = "Other", description = "Desk chair", bucket = "Expense")
+        val notepadExpense = Expense(amount = 800.0, category = "Other", description = "Spiral notepad", bucket = "Expense")
+
+        assertTrue(CategoryHelper.isPersonalCareExpense(hairExpense))
+        assertTrue(CategoryHelper.isPersonalCareExpense(shampooExpense))
+        assertTrue(CategoryHelper.isPersonalCareExpense(skincareExpense))
+        assertTrue(CategoryHelper.isPersonalCareExpense(directPersonalCare))
+        assertFalse("Desk chair must not match 'hair'", CategoryHelper.isPersonalCareExpense(chairExpense))
+        assertFalse("Notepad must not match 'pad'", CategoryHelper.isPersonalCareExpense(notepadExpense))
+
+        assertTrue(CategoryHelper.isDailyNeedExpense(hairExpense))
+        assertTrue(CategoryHelper.isDailyNeedExpense(shampooExpense))
+        assertTrue(CategoryHelper.isDailyNeedExpense(directPersonalCare))
+        assertFalse(CategoryHelper.isDailyNeedExpense(chairExpense))
+
+        val summaryViewModel = SummaryViewModel(repository)
+        assertEquals("Personal Care", summaryViewModel.categoryForTransaction(hairExpense))
+        assertEquals("Personal Care", summaryViewModel.categoryForTransaction(shampooExpense))
+        assertEquals("Personal Care", summaryViewModel.categoryForTransaction(skincareExpense))
+    }
+
+    // ─── 11. All-Time Investment & Sadaqah Milestones ───────────────────────
+
+    @Test
+    fun `computeAllTimeMilestones aggregates total invested and total Sadaqah starting from November 2026`() {
+        val oct2026 = Calendar.getInstance().apply { set(2026, Calendar.OCTOBER, 10, 12, 0, 0) }.timeInMillis
+        val nov2026 = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 10, 12, 0, 0) }.timeInMillis
+        val dec2026 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 2, 12, 0, 0) }.timeInMillis
+
+        val allExpenses = listOf(
+            // October 2026 should be excluded from milestones
+            Expense(id = 1, amount = 500.0, category = "Sadaqah", description = "Ateeq", date = oct2026, bucket = "Expense", isSorted = true),
+            // November & December 2026 should be included
+            Expense(id = 2, amount = 2_000.0, category = "Sadaqah", description = "Masjid", date = nov2026, bucket = "Expense", isSorted = true),
+            Expense(id = 3, amount = 1_000.0, category = "Sadaqah", description = "Ateeq", date = dec2026, bucket = "Expense", isSorted = true),
+            Expense(id = 4, amount = 3_000.0, category = "Food", description = "Lunch", date = nov2026, bucket = "Expense", isSorted = true)
+        )
+
+        val summaryViewModel = SummaryViewModel(repository)
+        val milestones = summaryViewModel.computeAllTimeMilestones(
+            allExpenses = allExpenses,
+            investmentProvider = { year, month, _ ->
+                when (year to month) {
+                    2026 to Calendar.OCTOBER -> 40_500.0
+                    2026 to Calendar.NOVEMBER -> 42_000.0
+                    2026 to Calendar.DECEMBER -> 39_000.0
+                    else -> 0.0
+                }
+            },
+            extraInvestmentMonths = listOf(2026 to Calendar.OCTOBER, 2026 to Calendar.DECEMBER)
+        )
+
+        // Only November (42,000) + December (39,000) = 81,000 (October's 40,500 excluded)
+        assertEquals(81_000.0, milestones.totalInvested, 0.001)
+        assertEquals(2, milestones.monthsInvested)
+        // Only November (2,000) + December (1,000) = 3,000 (October's 500 excluded)
+        assertEquals(3_000.0, milestones.totalSadaqah, 0.001)
+        assertEquals(2, milestones.sadaqahCount)
+    }
+
+    // ─── 12. Recurring Monthly Needs Helpers ────────────────────────────────
+
+    @Test
+    fun `recurring needs encode and decode round-trip cleanly and only target current or future months`() {
+        val templates = listOf(
+            RecurringNeedTemplate(title = "Data", note = "Monthly data bundle", amount = 20_000.0),
+            RecurringNeedTemplate(title = "Rent", note = "", amount = 50_000.0)
+        )
+        val encoded = encodeRecurringNeeds(templates)
+        val decoded = decodeRecurringNeeds(encoded)
+        assertEquals(templates, decoded)
+
+        val dec2026Now = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 2, 12, 0, 0) }
+        assertFalse(isCurrentOrFutureMonth(MonthYear(2026, Calendar.NOVEMBER), dec2026Now))
+        assertTrue(isCurrentOrFutureMonth(MonthYear(2026, Calendar.DECEMBER), dec2026Now))
+        assertTrue(isCurrentOrFutureMonth(MonthYear(2027, Calendar.JANUARY), dec2026Now))
+    }
+
+    // ─── 13. Daily Log Reminder Scheduling Math & Time Formatting ───────────
+
+    @Test
+    fun `computeNextReminderTriggerMillis schedules today if upcoming or tomorrow if past`() {
+        val afternoon = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 2, 15, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        // 8:30 PM is later today -> schedules for Dec 2 at 20:30
+        val triggerToday = computeNextReminderTriggerMillis(afternoon, hour = 20, minute = 30)
+        val todayCal = Calendar.getInstance().apply { timeInMillis = triggerToday }
+        assertEquals(2, todayCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(20, todayCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, todayCal.get(Calendar.MINUTE))
+
+        // 9:00 AM already passed today -> schedules for Dec 3 at 09:00
+        val triggerTomorrow = computeNextReminderTriggerMillis(afternoon, hour = 9, minute = 0)
+        val tomorrowCal = Calendar.getInstance().apply { timeInMillis = triggerTomorrow }
+        assertEquals(3, tomorrowCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(9, tomorrowCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(0, tomorrowCal.get(Calendar.MINUTE))
+
+        assertEquals("8:30 PM", formatReminderTime(20, 30))
+        assertEquals("12:05 AM", formatReminderTime(0, 5))
+        assertEquals("12:00 PM", formatReminderTime(12, 0))
+    }
+
+    // ─── 14. Strict Category Mapping (No False Substring / Other Rollup) ────
+
+    @Test
+    fun `explicit daily categories are respected and named categories never roll into Other`() {
+        val nov2026 = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 25, 17, 28, 0) }.timeInMillis
+        val summaryViewModel = SummaryViewModel(repository)
+
+        val globusTransfer = Expense(id = 1, amount = 100.0, category = "Other", description = "Transfer to my Globus account", date = nov2026, bucket = "Expense", isSorted = true)
+        val stecsTransfer = Expense(id = 2, amount = 500.0, category = "Other", description = "Transfer to Stecs", date = nov2026, bucket = "Expense", isSorted = true)
+        val nikkahGift = Expense(id = 3, amount = 5_000.0, category = "Other", description = "Nikkah gift", date = nov2026, bucket = "Expense", isSorted = true)
+        val transportToMasjid = Expense(id = 4, amount = 1_000.0, category = "Transport", description = "To masjid", date = nov2026, bucket = "Expense", isSorted = true)
+        val transportToSalon = Expense(id = 5, amount = 1_500.0, category = "Transport", description = "To salon", date = nov2026, bucket = "Expense", isSorted = true)
+        val sadaqahAteeq = Expense(id = 6, amount = 100.0, category = "Sadaqah", description = "Ateeq", date = nov2026, bucket = "Expense", isSorted = true)
+        val food = Expense(id = 7, amount = 15_000.0, category = "Food", description = "Groceries", date = nov2026, bucket = "Expense", isSorted = true)
+        val data = Expense(id = 8, amount = 20_000.0, category = "Data", description = "", date = nov2026, bucket = "Needs", isSorted = true)
+        val personalCare = Expense(id = 9, amount = 4_000.0, category = "Personal Care", description = "Shampoo", date = nov2026, bucket = "Expense", isSorted = true)
+        val crochetBag = Expense(id = 10, amount = 10_000.0, category = "Crochet bag", description = "Part payment", date = nov2026, bucket = "Wants", isSorted = true)
+
+        // "Globus" must NOT match Transport ("bus") or Data ("glo")
+        assertEquals("Other", summaryViewModel.categoryForTransaction(globusTransfer))
+        assertEquals("Other", summaryViewModel.categoryForTransaction(stecsTransfer))
+        assertEquals("Other", summaryViewModel.categoryForTransaction(nikkahGift))
+        // Explicit Transport must stay Transport even if destination mentions masjid or salon
+        assertEquals("Transport", summaryViewModel.categoryForTransaction(transportToMasjid))
+        assertEquals("Transport", summaryViewModel.categoryForTransaction(transportToSalon))
+        assertEquals("Sadaqah", summaryViewModel.categoryForTransaction(sadaqahAteeq))
+
+        // With 8 distinct categories (Investment + 7 above), Sadaqah must remain its own category
+        // and Other must ONLY total the 3 actual Other items (100 + 500 + 5,000 = 5,600)
+        val summary = summaryViewModel.buildSummary(
+            expenses = listOf(globusTransfer, stecsTransfer, nikkahGift, transportToMasjid, transportToSalon, sadaqahAteeq, food, data, personalCare, crochetBag),
+            investmentSortedAmount = 40_500.0
+        )
+        val otherCategory = summary.categoryTotals.first { it.category == "Other" }
+        val sadaqahCategory = summary.categoryTotals.first { it.category == "Sadaqah" }
+        val transportCategory = summary.categoryTotals.first { it.category == "Transport" }
+
+        assertEquals(5_600.0, otherCategory.amount, 0.001)
+        assertEquals(100.0, sadaqahCategory.amount, 0.001)
+        assertEquals(2_500.0, transportCategory.amount, 0.001)
     }
 }

@@ -5,6 +5,7 @@ import androidx.lifecycle.*
 import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.model.CategoryHelper
 import com.example.daily_expenses.data.repository.ExpenseRepository
+import com.example.daily_expenses.notifications.DailyReminderScheduler
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -320,6 +321,39 @@ object IslamicQuotesProvider {
     }
 }
 
+data class RecurringNeedTemplate(
+    val title: String,
+    val note: String = "",
+    val amount: Double
+)
+
+internal fun encodeRecurringNeeds(list: List<RecurringNeedTemplate>): String {
+    return list.joinToString(separator = "\u001E") { item ->
+        val safeTitle = item.title.replace("\u001E", " ").replace("\u001F", " ").trim()
+        val safeNote = item.note.replace("\u001E", " ").replace("\u001F", " ").trim()
+        "$safeTitle\u001F$safeNote\u001F${item.amount}"
+    }
+}
+
+internal fun decodeRecurringNeeds(raw: String?): List<RecurringNeedTemplate> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.split("\u001E").mapNotNull { record ->
+        val parts = record.split("\u001F")
+        if (parts.size < 3) return@mapNotNull null
+        val title = parts[0].trim()
+        val note = parts[1].trim()
+        val amount = parts[2].toDoubleOrNull() ?: return@mapNotNull null
+        if (title.isBlank() || amount <= 0.0) return@mapNotNull null
+        RecurringNeedTemplate(title = title, note = note, amount = amount)
+    }
+}
+
+internal fun isCurrentOrFutureMonth(target: MonthYear, nowCal: Calendar = Calendar.getInstance()): Boolean {
+    val curYear = nowCal.get(Calendar.YEAR)
+    val curMonth = nowCal.get(Calendar.MONTH)
+    return target.year > curYear || (target.year == curYear && target.month >= curMonth)
+}
+
 class HomeViewModel(
     private val repository: ExpenseRepository,
     private val context: Context
@@ -329,6 +363,46 @@ class HomeViewModel(
 
     private val _budgetVersion = MutableStateFlow(0L)
     val budgetVersion: StateFlow<Long> = _budgetVersion
+
+    // ─── Recurring Monthly Needs (e.g. Data) ────────────────────────────────
+    private val _recurringNeeds = MutableStateFlow(loadRecurringNeeds())
+    val recurringNeeds: StateFlow<List<RecurringNeedTemplate>> = _recurringNeeds
+
+    val recurringNeedTitles: StateFlow<Set<String>> = _recurringNeeds
+        .map { list -> list.map { it.title.trim().lowercase() }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _recurringNeeds.value.map { it.title.trim().lowercase() }.toSet())
+
+    // ─── Gentle Daily Log Reminder State ────────────────────────────────────
+    private val _reminderEnabled = MutableStateFlow(
+        prefs.getBoolean(DailyReminderScheduler.PREF_ENABLED, false)
+    )
+    val reminderEnabled: StateFlow<Boolean> = _reminderEnabled
+
+    private val _reminderHour = MutableStateFlow(
+        prefs.getInt(DailyReminderScheduler.PREF_HOUR, DailyReminderScheduler.DEFAULT_HOUR)
+    )
+    val reminderHour: StateFlow<Int> = _reminderHour
+
+    private val _reminderMinute = MutableStateFlow(
+        prefs.getInt(DailyReminderScheduler.PREF_MINUTE, DailyReminderScheduler.DEFAULT_MINUTE)
+    )
+    val reminderMinute: StateFlow<Int> = _reminderMinute
+
+    fun setDailyReminder(enabled: Boolean, hour: Int = _reminderHour.value, minute: Int = _reminderMinute.value) {
+        _reminderEnabled.value = enabled
+        _reminderHour.value = hour
+        _reminderMinute.value = minute
+        prefs.edit()
+            .putBoolean(DailyReminderScheduler.PREF_ENABLED, enabled)
+            .putInt(DailyReminderScheduler.PREF_HOUR, hour)
+            .putInt(DailyReminderScheduler.PREF_MINUTE, minute)
+            .apply()
+        if (enabled) {
+            DailyReminderScheduler.schedule(context, hour, minute)
+        } else {
+            DailyReminderScheduler.cancel(context)
+        }
+    }
 
     init {
         // Clear any auto-backfilled investment timestamps for October & November 2026
@@ -340,7 +414,7 @@ class HomeViewModel(
                 .apply()
         }
 
-        // Automatically recategorize any existing masjid / ateeq / sadaqah expenses to "Sadaqah" (and Needs)
+        // Automatically recategorize existing Sadaqah & Personal Care expenses, and seed "Data" recurring Need
         viewModelScope.launch {
             val all = repository.getAllExpenses().first()
             all.forEach { expense ->
@@ -363,6 +437,108 @@ class HomeViewModel(
                     } else if (expense.bucket == "Wants") {
                         repository.addExpense(expense.copy(bucket = "Needs"))
                     }
+                } else if (expense.bucket != "Income" && CategoryHelper.isPersonalCareExpense(expense)) {
+                    if (expense.bucket == "Expense" && expense.category != "Personal Care") {
+                        val updatedDesc = if (expense.description.isBlank() &&
+                            expense.category != "Other" &&
+                            !expense.category.equals("Personal Care", ignoreCase = true)
+                        ) {
+                            expense.category
+                        } else {
+                            expense.description
+                        }
+                        repository.addExpense(
+                            expense.copy(
+                                category = "Personal Care",
+                                description = updatedDesc
+                            )
+                        )
+                    } else if (expense.bucket == "Wants") {
+                        repository.addExpense(expense.copy(bucket = "Needs"))
+                    }
+                }
+            }
+
+            // Seed "Data" as a recurring monthly Need on first launch of this feature
+            if (!prefs.getBoolean("recurring_needs_seeded_v1", false)) {
+                val latestDataNeed = all
+                    .filter { it.bucket == "Needs" && it.category.trim().equals("Data", ignoreCase = true) }
+                    .maxByOrNull { it.date }
+                val dataTemplate = RecurringNeedTemplate(
+                    title = "Data",
+                    note = latestDataNeed?.description ?: "",
+                    amount = latestDataNeed?.amount ?: 10_000.0
+                )
+                saveRecurringNeeds(listOf(dataTemplate))
+                prefs.edit().putBoolean("recurring_needs_seeded_v1", true).apply()
+            }
+
+            ensureRecurringNeedsForMonth(_selectedMonth.value)
+        }
+    }
+
+    private fun loadRecurringNeeds(): List<RecurringNeedTemplate> {
+        return decodeRecurringNeeds(prefs.getString("recurring_needs_v1", null))
+    }
+
+    private fun saveRecurringNeeds(list: List<RecurringNeedTemplate>) {
+        val deduped = list.distinctBy { it.title.trim().lowercase() }
+        _recurringNeeds.value = deduped
+        prefs.edit().putString("recurring_needs_v1", encodeRecurringNeeds(deduped)).apply()
+    }
+
+    fun isRecurringNeed(title: String): Boolean {
+        val key = title.trim().lowercase()
+        return _recurringNeeds.value.any { it.title.trim().lowercase() == key }
+    }
+
+    fun setNeedRecurring(title: String, note: String, amount: Double, recurring: Boolean) {
+        val key = title.trim().lowercase()
+        if (key.isEmpty()) return
+        val current = _recurringNeeds.value.toMutableList()
+        current.removeAll { it.title.trim().lowercase() == key }
+        if (recurring && amount > 0.0) {
+            current.add(RecurringNeedTemplate(title = title.trim(), note = note.trim(), amount = amount))
+            // Clear any prior dismissal for the currently selected month if the user re-enables it
+            val m = _selectedMonth.value
+            prefs.edit().remove("recurring_dismissed_${m.year}_${m.month}_$key").apply()
+        }
+        saveRecurringNeeds(current)
+    }
+
+    private fun ensureRecurringNeedsForMonth(targetMonth: MonthYear) {
+        if (!isCurrentOrFutureMonth(targetMonth)) return
+        viewModelScope.launch {
+            val templates = _recurringNeeds.value
+            if (templates.isEmpty()) return@launch
+            val existingNeeds = repository.getExpensesForMonth(targetMonth.year, targetMonth.month)
+                .first()
+                .filter { it.bucket == "Needs" }
+
+            val nowCal = Calendar.getInstance()
+            val timestamp = if (nowCal.get(Calendar.YEAR) == targetMonth.year &&
+                nowCal.get(Calendar.MONTH) == targetMonth.month
+            ) {
+                System.currentTimeMillis()
+            } else {
+                Calendar.getInstance().apply { set(targetMonth.year, targetMonth.month, 1, 12, 0, 0) }.timeInMillis
+            }
+
+            templates.forEach { template ->
+                val key = template.title.trim().lowercase()
+                val alreadyExists = existingNeeds.any { it.category.trim().lowercase() == key }
+                val wasDismissed = prefs.getBoolean("recurring_dismissed_${targetMonth.year}_${targetMonth.month}_$key", false)
+                if (!alreadyExists && !wasDismissed) {
+                    repository.addExpense(
+                        Expense(
+                            amount = template.amount,
+                            category = template.title,
+                            description = template.note,
+                            date = timestamp,
+                            bucket = "Needs",
+                            isSorted = false
+                        )
+                    )
                 }
             }
         }
@@ -391,8 +567,10 @@ class HomeViewModel(
         if (_lastKnownToday != currentToday) {
             _lastKnownToday = currentToday
             _selectedDay.value = currentToday
-            _selectedMonth.value = MonthYear(currentToday.year, currentToday.month)
+            val nextMonth = MonthYear(currentToday.year, currentToday.month)
+            _selectedMonth.value = nextMonth
             refreshBudgetPlan()
+            ensureRecurringNeedsForMonth(nextMonth)
         }
     }
 
@@ -428,13 +606,17 @@ class HomeViewModel(
     val selectedMonth: StateFlow<MonthYear> = _selectedMonth
 
     fun selectPreviousMonth() {
-        _selectedMonth.value = _selectedMonth.value.previous()
+        val target = _selectedMonth.value.previous()
+        _selectedMonth.value = target
         refreshBudgetPlan()
+        ensureRecurringNeedsForMonth(target)
     }
 
     fun selectNextMonth() {
-        _selectedMonth.value = _selectedMonth.value.next()
+        val target = _selectedMonth.value.next()
+        _selectedMonth.value = target
         refreshBudgetPlan()
+        ensureRecurringNeedsForMonth(target)
     }
 
     // ─── Monthly Items & Incomes for Selected Month ─────────────────────────
@@ -545,6 +727,17 @@ class HomeViewModel(
     fun getSortedInvestmentForMonth(year: Int, month: Int, loggedIncome: Double): Double {
         val plan = loadBudgetPlanFor(MonthYear(year, month)).withLoggedIncome(loggedIncome)
         return if (plan.investmentSorted) plan.investmentBudget else 0.0
+    }
+
+    fun getSortedInvestmentMonths(): List<Pair<Int, Int>> {
+        val regex = Regex("^budget_(\\d{4})_(\\d{1,2})_invest_sorted$")
+        return prefs.all.entries.mapNotNull { (key, value) ->
+            if (value != true) return@mapNotNull null
+            val match = regex.matchEntire(key) ?: return@mapNotNull null
+            val year = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+            val month = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            year to month
+        }
     }
 
     private fun refreshBudgetPlan() {
@@ -697,7 +890,13 @@ class HomeViewModel(
         }
     }
 
-    fun addPlannedItem(title: String, note: String, amount: Double, bucket: String) {
+    fun addPlannedItem(
+        title: String,
+        note: String,
+        amount: Double,
+        bucket: String,
+        isRecurring: Boolean = false
+    ) {
         viewModelScope.launch {
             val m = _selectedMonth.value
             val nowCal = Calendar.getInstance()
@@ -705,6 +904,9 @@ class HomeViewModel(
                 System.currentTimeMillis()
             } else {
                 Calendar.getInstance().apply { set(m.year, m.month, 1, 12, 0, 0) }.timeInMillis
+            }
+            if (bucket == "Needs" && isRecurring) {
+                setNeedRecurring(title, note, amount, true)
             }
             repository.addExpense(
                 Expense(
@@ -725,15 +927,29 @@ class HomeViewModel(
         }
     }
 
-    fun updateExpense(expense: Expense) {
+    fun updateExpense(expense: Expense, isRecurring: Boolean? = null) {
         viewModelScope.launch {
+            if (expense.bucket == "Needs" && isRecurring != null) {
+                setNeedRecurring(expense.category, expense.description, expense.amount, isRecurring)
+            }
             repository.addExpense(expense)
             _editingExpense.value = null
         }
     }
 
     fun deleteExpense(expense: Expense) {
-        viewModelScope.launch { repository.deleteExpense(expense) }
+        viewModelScope.launch {
+            if (expense.bucket == "Needs") {
+                val key = expense.category.trim().lowercase()
+                if (isRecurringNeed(expense.category)) {
+                    val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
+                    prefs.edit()
+                        .putBoolean("recurring_dismissed_${cal.get(Calendar.YEAR)}_${cal.get(Calendar.MONTH)}_$key", true)
+                        .apply()
+                }
+            }
+            repository.deleteExpense(expense)
+        }
     }
 }
 

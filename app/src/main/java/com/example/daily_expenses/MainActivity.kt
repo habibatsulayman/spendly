@@ -215,10 +215,14 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                 selectedDay
             }
         }
+        val initialIsRecurring = remember(editingExpense) {
+            editingExpense?.let { it.bucket == "Needs" && homeViewModel.isRecurringNeed(it.category) } ?: false
+        }
         AddExpenseSheet(
             editingExpense = editingExpense,
             initialBucket = addSheetInitialBucket,
             initialDay = initialDayForSheet,
+            initialIsRecurring = initialIsRecurring,
             onDismiss = {
                 showAddSheet = false
                 homeViewModel.setEditingExpense(null)
@@ -226,7 +230,7 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
             onDelete = { expenseToDelete ->
                 homeViewModel.deleteExpense(expenseToDelete)
             },
-            onSave = { amount, category, description, bucket, dateMillis ->
+            onSave = { amount, category, description, bucket, dateMillis, isRecurring ->
                 val editing = editingExpense
                 if (editing != null) {
                     homeViewModel.updateExpense(
@@ -236,7 +240,8 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                             description = description,
                             bucket = bucket,
                             date = dateMillis
-                        )
+                        ),
+                        isRecurring = if (bucket == "Needs") isRecurring else null
                     )
                 } else {
                     when (bucket) {
@@ -245,7 +250,8 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                                 title = category,
                                 note = description,
                                 amount = amount,
-                                bucket = bucket
+                                bucket = bucket,
+                                isRecurring = bucket == "Needs" && isRecurring
                             )
                         }
                         "Income" -> {

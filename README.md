@@ -36,11 +36,12 @@ Because I am the only user I had to design for, I could make strong choices: no 
 | --- | --- |
 | **Daily spending & past-day logging** | Track today's total on the home screen, or select any previous date from the calendar to view or log forgotten daily expenses. |
 | **Taslim greeting & Islamic reminders** | Warm taslim greeting (`Assalamu alaykum, Habeebah` / `dear Habeebah` / `Habibti` / `lovely` / `dearest`) paired with 24 soul-lifting Qur'an and Hadith reminders on wealth, charity, and barakah that rotate every 3 hours (or cycle on tap). |
-| **Quick add keypad** | Log an expense (`Food`, `Transport`, `Data`, `Sadaqah`, `Other`) or income stream using a custom number pad, category chips, date selector, and an optional note. |
+| **Quick add keypad** | Log an expense (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income stream using a custom number pad, category chips, date selector, and an optional note. |
 | **Budget & Income screen** | Log multiple income streams as they come in (`Salary`, `Gift / Dash`, `Side Gig`, `Other`)—even ahead of time for an upcoming month. Your monthly total and **50:30:20** (or custom ratio) split update automatically. |
-| **Wants & Needs checklist** | A dedicated monthly checklist for Needs, Wants, and Investment. Add items, tick them off when sorted, edit or delete items with one tap, or carry over unsorted items from last month. |
-| **Live budget tracking & Wants overflow protection** | As you tick items off, each category updates in real time. Daily `Food`, `Transport`, `Data`, and `Sadaqah` expenses automatically deduct from **Needs**, while `Other` expenses deduct from **Wants**. When **Wants** reaches ₦0 left, a warning banner appears and any excess automatically overflows into **Needs**. |
-| **Merged Insights, Monthly Transactions & History** | One screen: this month's total (including sorted Investment), tap `"Spent this month"` to open a full-screen list of all monthly transactions, a category donut chart, 50:30:20 budget progress, and a list of past months with `% vs prev` badges. |
+| **Wants & Needs checklist & Recurring Needs** | A dedicated monthly checklist for Needs, Wants, and Investment. Add items, toggle *"Repeat every month"* on fixed Needs (with `Data` pre-configured), tick them off when sorted, edit or delete items with one tap, or carry over unsorted items from last month. |
+| **Live budget tracking & Wants overflow protection** | As you tick items off, each category updates in real time. Daily `Food`, `Transport`, `Data`, `Personal Care`, and `Sadaqah` expenses automatically deduct from **Needs**, while `Other` expenses deduct from **Wants**. When **Wants** reaches ₦0 left, a warning banner appears and any excess automatically overflows into **Needs**. |
+| **Merged Insights, Category Filter & Milestones** | One screen: this month's total (including sorted Investment), tap `"Spent this month"` or any category in the donut chart to open the searchable, filterable monthly transactions list, 50:30:20 budget progress, an **All-time milestones** card (Total Invested & Total Sadaqah), and past months history with `% vs prev` badges. |
+| **Gentle daily log reminder** | Optional evening notification (default 8:30 PM, customizable via the bell icon on Home) nudging you to log the day's spending before bed. |
 | **Light & Dark themes** | Warm beige with forest & sage accents in light mode, and deep forest with sage accents in dark mode. |
 | **App icon** | A progress ring with a tick: a month getting sorted. |
 
@@ -50,7 +51,7 @@ Because I am the only user I had to design for, I could make strong choices: no 
 
 By default, Spendly uses the **50:30:20** rule (**Needs : Investment : Wants**), or you can switch to a **custom ratio** if you prefer your own percentage split:
 
-- **50% Needs** (or custom %): rent, food, transport, data, sadaqah, and anything you cannot skip
+- **50% Needs** (or custom %): rent, food, transport, data, personal care, sadaqah, and anything you cannot skip
 - **30% Investment** (or custom %): savings and investing, set aside first
 - **20% Wants** (or custom %): things you would like but could live without
 
@@ -64,7 +65,7 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 
 **Left = budget minus the total of items you have ticked as sorted (plus daily expenses in that bucket).**
 
-- Daily expenses logged under **Food**, **Transport**, **Data**, and **Sadaqah** are automatically deducted from **Needs**, while **Other** daily expenses are deducted from **Wants**.
+- Daily expenses logged under **Food**, **Transport**, **Data**, **Personal Care**, and **Sadaqah** are automatically deducted from **Needs**, while **Other** daily expenses are deducted from **Wants**.
 - If **Wants** reaches ₦0 left, Spendly displays a warning banner that your Wants budget is exhausted and automatically deducts any excess Wants spending from **Needs**.
 - Once **Investment** is ticked as sorted, it is also counted in **"Spent this month"** and appears in the monthly transaction list and **Past months** history.
 
@@ -74,11 +75,11 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 
 | Screen | Purpose |
 | --- | --- |
-| **Home** | Taslim greeting, rotating Islamic reminders on wealth & charity, date selector (today or any past day), daily progress bar, and transactions |
+| **Home** | Taslim greeting, gentle daily log reminder bell, rotating Islamic reminders on wealth & charity, date selector (today or any past day), daily progress bar, and transactions |
 | **Budget & Income** | Total monthly income, live 50:30:20 / custom ratio split, `Edit budget`, and all logged income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) |
-| **Wants & Needs** | The monthly checklist for Needs, Wants, and Investment, with remaining budget, Wants-exhausted overflow warning, and one-tap delete |
-| **Add / Edit sheet** | Amount first, date picker, number pad, category (`Food`, `Transport`, `Data`, `Sadaqah`, `Other`) or income source chips, optional note |
-| **Insights** | Month total (tap to open full-screen monthly transactions list), category donut chart, budget progress, and past months history |
+| **Wants & Needs** | The monthly checklist for Needs (with recurring `Monthly` items like `Data`), Wants, and Investment, with remaining budget, Wants-exhausted overflow warning, and one-tap delete |
+| **Add / Edit sheet** | Amount first, date picker, number pad, category (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income source chips, optional note, and *"Repeat every month"* toggle for Needs |
+| **Insights** | Month total, clickable category donut chart & searchable/filterable monthly transactions list, budget progress, All-time Invested & Sadaqah milestones, and past months history |
 
 Navigation has four tabs: **Home**, **Budget & Income**, **Wants & Needs**, and **Insights**.
 
@@ -182,9 +183,11 @@ All data stays locally on your device via Room and `SharedPreferences`. There ar
 - [x] Dedicated Budget & Income screen for multiple income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`)
 - [x] Monthly 50:30:20 & custom ratio budget screen
 - [x] Wants & Needs checklist with notes, one-tap delete, and automatic Wants-to-Needs overflow warning
-- [x] Dedicated `Sadaqah` category deducted from Needs
+- [x] Dedicated `Sadaqah` and `Personal Care` categories deducted from Needs
+- [x] Recurring monthly Needs (`Data` pre-configured, toggleable on any Need)
+- [x] Gentle daily log reminder notification (customizable time)
 - [x] Budget "left" figures that update as items are ticked
-- [x] Merged Insights and History screen with category donut chart and full-screen monthly transactions list
+- [x] Merged Insights and History screen with clickable category donut chart, searchable/filterable monthly transactions list, and All-time Invested & Sadaqah milestones
 - [x] Light & Dark themes (forest and sage)
 - [x] Carry over unsorted items to the next month
 - [x] Copy last month's budget

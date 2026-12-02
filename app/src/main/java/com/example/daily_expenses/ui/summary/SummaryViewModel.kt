@@ -28,6 +28,13 @@ data class AvailableMonth(
     val month: Int
 )
 
+data class AllTimeMilestones(
+    val totalInvested: Double = 0.0,
+    val monthsInvested: Int = 0,
+    val totalSadaqah: Double = 0.0,
+    val sadaqahCount: Int = 0
+)
+
 class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() {
 
     private val monthLabelFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
@@ -46,12 +53,15 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
     private val _investmentSortedAt = MutableStateFlow(0L)
     private val _pastMonthsRevision = MutableStateFlow(0L)
     private var pastMonthInvestmentProvider: ((year: Int, month: Int, loggedIncome: Double) -> Double)? = null
+    private var sortedInvestmentMonthsProvider: (() -> List<Pair<Int, Int>>)? = null
 
     fun setPastMonthInvestmentProvider(
         revision: Long = 0L,
+        sortedMonthsProvider: (() -> List<Pair<Int, Int>>)? = null,
         provider: (year: Int, month: Int, loggedIncome: Double) -> Double
     ) {
         pastMonthInvestmentProvider = provider
+        sortedInvestmentMonthsProvider = sortedMonthsProvider
         _pastMonthsRevision.value = revision
     }
 
@@ -90,23 +100,51 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
         return expense.bucket == "Expense" || expense.isSorted
     }
 
+    private val foodKeywordRegex = Regex(
+        "\\b(food|lunch|dinner|breakfast|grocer\\w*|meal|snack|restaurant)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val transportKeywordRegex = Regex(
+        "\\b(transport|bus|cab|uber|bolt|fuel|fare|ride|taxi)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val dataKeywordRegex = Regex(
+        "\\b(data|airtime|wifi|internet|mtn|airtel|glo)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun categoryForTransaction(expense: Expense): String = mapToStandardCategory(expense)
+
     internal fun mapToStandardCategory(expense: Expense): String {
-        val text = "${expense.category} ${expense.description}".lowercase()
+        if (expense.bucket == "Investment" || expense.category.equals("Investment", ignoreCase = true)) {
+            return "Investment"
+        }
+
+        // For daily expenses ("Expense"), always respect the user's explicit category choice
+        // (only reclassifying legacy "Other" items that match Sadaqah or Personal Care).
+        if (expense.bucket == "Expense") {
+            return when {
+                expense.category.equals("Food", ignoreCase = true) -> "Food"
+                expense.category.equals("Transport", ignoreCase = true) -> "Transport"
+                expense.category.equals("Data", ignoreCase = true) -> "Data"
+                expense.category.equals("Personal Care", ignoreCase = true) -> "Personal Care"
+                expense.category.equals("Sadaqah", ignoreCase = true) -> "Sadaqah"
+                CategoryHelper.isSadaqahExpense(expense) -> "Sadaqah"
+                CategoryHelper.isPersonalCareExpense(expense) -> "Personal Care"
+                expense.category.equals("Other", ignoreCase = true) -> "Other"
+                else -> expense.category.ifBlank { "Other" }
+            }
+        }
+
+        // For planned Needs/Wants items, match whole-word keywords only so words like "Globus"
+        // never false-match "bus" or "glo".
+        val text = "${expense.category} ${expense.description}"
         return when {
-            expense.bucket == "Investment" || expense.category.equals("Investment", ignoreCase = true) -> "Investment"
             CategoryHelper.isSadaqahExpense(expense) -> "Sadaqah"
-            expense.category.equals("Food", ignoreCase = true) ||
-                text.contains("food") || text.contains("lunch") || text.contains("dinner") ||
-                text.contains("breakfast") || text.contains("grocer") || text.contains("market") ||
-                text.contains("meal") || text.contains("snack") || text.contains("restaurant") -> "Food"
-            expense.category.equals("Transport", ignoreCase = true) ||
-                text.contains("transport") || text.contains("bus") || text.contains("cab") ||
-                text.contains("uber") || text.contains("bolt") || text.contains("fuel") ||
-                text.contains("fare") || text.contains("ride") || text.contains("taxi") -> "Transport"
-            expense.category.equals("Data", ignoreCase = true) ||
-                text.contains("data") || text.contains("airtime") || text.contains("wifi") ||
-                text.contains("internet") || text.contains("mtn") || text.contains("airtel") ||
-                text.contains("glo") || text.contains("phone") -> "Data"
+            CategoryHelper.isPersonalCareExpense(expense) -> "Personal Care"
+            expense.category.equals("Food", ignoreCase = true) || foodKeywordRegex.containsMatchIn(text) -> "Food"
+            expense.category.equals("Transport", ignoreCase = true) || transportKeywordRegex.containsMatchIn(text) -> "Transport"
+            expense.category.equals("Data", ignoreCase = true) || dataKeywordRegex.containsMatchIn(text) -> "Data"
             expense.category.equals("Other", ignoreCase = true) -> "Other"
             else -> expense.category.ifBlank { "Other" }
         }
@@ -152,22 +190,10 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
             }
             .sortedByDescending { it.amount }
 
-        val finalCategories = if (grouped.size <= 5) {
-            grouped
-        } else {
-            val top4 = grouped.take(4)
-            val restAmount = grouped.drop(4).sumOf { it.amount }
-            top4 + CategorySpend(
-                category = "Other",
-                amount = restAmount,
-                percentage = if (total > 0) (restAmount / total).toFloat() else 0f
-            )
-        }
-
         return MonthlySummary(
             totalAmount = total,
             transactionCount = countedExpenses.size,
-            categoryTotals = finalCategories,
+            categoryTotals = grouped,
             transactions = countedExpenses
         )
     }
@@ -218,6 +244,59 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
     ) { allExpenses, selected, _ ->
         computePastMonths(allExpenses, selected)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // ── All-Time Milestones (Total Invested & Total Sadaqah, starting Nov 2026) ──
+    private fun isMilestoneMonthIncluded(year: Int, month: Int): Boolean {
+        return year > 2026 || (year == 2026 && month >= Calendar.NOVEMBER)
+    }
+
+    internal fun computeAllTimeMilestones(
+        allExpenses: List<Expense>,
+        investmentProvider: ((year: Int, month: Int, loggedIncome: Double) -> Double)? = pastMonthInvestmentProvider,
+        extraInvestmentMonths: List<Pair<Int, Int>> = sortedInvestmentMonthsProvider?.invoke() ?: emptyList()
+    ): AllTimeMilestones {
+        val eligibleExpenses = allExpenses.filter { expense ->
+            val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
+            isMilestoneMonthIncluded(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH))
+        }
+
+        val sadaqahExpenses = eligibleExpenses.filter {
+            isActualSpend(it) && CategoryHelper.isSadaqahExpense(it)
+        }
+        val totalSadaqah = sadaqahExpenses.sumOf { it.amount }
+
+        val byMonth = eligibleExpenses.groupBy {
+            val cal = Calendar.getInstance().apply { timeInMillis = it.date }
+            cal.get(Calendar.YEAR) to cal.get(Calendar.MONTH)
+        }
+        val allMonths = (byMonth.keys + extraInvestmentMonths.filter { (y, m) -> isMilestoneMonthIncluded(y, m) }).toSet()
+        var totalInvested = 0.0
+        var monthsInvested = 0
+        allMonths.forEach { (year, month) ->
+            val loggedIncome = byMonth[year to month]
+                ?.filter { it.bucket == "Income" }
+                ?.sumOf { it.amount } ?: 0.0
+            val invested = investmentProvider?.invoke(year, month, loggedIncome) ?: 0.0
+            if (invested > 0.0) {
+                totalInvested += invested
+                monthsInvested += 1
+            }
+        }
+
+        return AllTimeMilestones(
+            totalInvested = totalInvested,
+            monthsInvested = monthsInvested,
+            totalSadaqah = totalSadaqah,
+            sadaqahCount = sadaqahExpenses.size
+        )
+    }
+
+    val allTimeMilestones: StateFlow<AllTimeMilestones> = combine(
+        repository.getAllExpensesFlow(),
+        _pastMonthsRevision
+    ) { allExpenses, _ ->
+        computeAllTimeMilestones(allExpenses)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AllTimeMilestones())
 }
 
 class SummaryViewModelFactory(private val repository: ExpenseRepository) : ViewModelProvider.Factory {

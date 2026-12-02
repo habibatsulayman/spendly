@@ -28,6 +28,7 @@ object CategoryHelper {
         "Food",
         "Transport",
         "Data",
+        "Personal Care",
         "Sadaqah",
         "Other"
     )
@@ -39,8 +40,17 @@ object CategoryHelper {
         "Other"
     )
 
+    private val personalCareRegex = Regex(
+        "\\b(personal\\s*care|toiletr\\w*|hair\\w*|shampoo\\w*|conditioner|soaps?|toothpaste|toothbrush|deodorant|roll[ -]?on|skincare|skin\\s*care|lotion|body\\s*wash|shower\\s*gel|moisturi[sz]er|sunscreen|cleanser|face\\s*wash|sanitary|pads?|tampons?|perfume|body\\s*spray|braids?|braiding|salon|hygiene|tissue|wipes|pomade|lip\\s*balm|vaseline|petroleum\\s*jelly)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     fun isSadaqahExpense(expense: Expense): Boolean {
         if (expense.category.equals("Sadaqah", ignoreCase = true)) return true
+        // Respect explicit non-Other daily categories (e.g. Transport "To masjid")
+        if (expense.bucket == "Expense" && !expense.category.equals("Other", ignoreCase = true)) {
+            return false
+        }
         val text = "${expense.category} ${expense.description}".lowercase()
         return text.contains("sadaqah") ||
             text.contains("sadaqa") ||
@@ -50,12 +60,25 @@ object CategoryHelper {
             text.contains("zakat")
     }
 
+    fun isPersonalCareExpense(expense: Expense): Boolean {
+        if (expense.category.equals("Personal Care", ignoreCase = true) ||
+            expense.category.equals("Toiletries", ignoreCase = true)
+        ) return true
+        // Respect explicit non-Other daily categories (e.g. Transport "To salon")
+        if (expense.bucket == "Expense" && !expense.category.equals("Other", ignoreCase = true)) {
+            return false
+        }
+        val text = "${expense.category} ${expense.description}"
+        return personalCareRegex.containsMatchIn(text)
+    }
+
     fun isDailyNeedExpense(expense: Expense): Boolean {
         if (expense.bucket != "Expense") return false
-        if (isSadaqahExpense(expense)) return true
+        if (isSadaqahExpense(expense) || isPersonalCareExpense(expense)) return true
         return expense.category == "Food" ||
             expense.category == "Transport" ||
             expense.category == "Data" ||
+            expense.category == "Personal Care" ||
             expense.category == "Sadaqah"
     }
 
@@ -64,6 +87,7 @@ object CategoryHelper {
             "Food", "Food & Dining" -> Icons.Default.Restaurant
             "Transport" -> Icons.Default.DirectionsCar
             "Data", "Bills & Utilities" -> Icons.Default.Wifi
+            "Personal Care" -> Icons.Default.Spa
             "Sadaqah" -> Icons.Default.VolunteerActivism
             "Shopping" -> Icons.Default.ShoppingBag
             else -> Icons.Default.MoreHoriz
@@ -76,6 +100,7 @@ object CategoryHelper {
             "Food", "Food & Dining" -> 0
             "Transport" -> 1
             "Data", "Bills & Utilities" -> 2
+            "Personal Care" -> 3
             "Sadaqah" -> 3
             else -> 3
         }

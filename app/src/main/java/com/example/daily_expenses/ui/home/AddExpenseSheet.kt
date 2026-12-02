@@ -37,15 +37,19 @@ fun AddExpenseSheet(
     editingExpense: Expense?,
     initialBucket: String = "Expense", // "Expense", "Income", "Needs", or "Wants"
     initialDay: SelectedDay = SelectedDay.today(),
+    initialIsRecurring: Boolean = false,
     onDismiss: () -> Unit,
     onDelete: ((Expense) -> Unit)? = null,
-    onSave: (amount: Double, category: String, description: String, bucket: String, dateMillis: Long) -> Unit
+    onSave: (amount: Double, category: String, description: String, bucket: String, dateMillis: Long, isRecurring: Boolean) -> Unit
 ) {
     var activeBucket by remember(editingExpense, initialBucket) {
         mutableStateOf(editingExpense?.bucket ?: initialBucket)
     }
     val isPlannedItem = activeBucket == "Needs" || activeBucket == "Wants"
     val isIncome = activeBucket == "Income"
+    var isRecurring by remember(editingExpense, initialIsRecurring) {
+        mutableStateOf(initialIsRecurring)
+    }
 
     val context = LocalContext.current
     var chosenDay by remember(editingExpense, initialDay) {
@@ -379,6 +383,45 @@ fun AddExpenseSheet(
                 }
             }
 
+            if (activeBucket == "Needs") {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    onClick = { isRecurring = !isRecurring },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isRecurring) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Repeat every month",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Auto-add to your Needs checklist each month",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isRecurring,
+                            onCheckedChange = { isRecurring = it }
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.weight(1f))
 
             // ── Custom 3x4 Keypad ───────────────────────────────────────────
@@ -420,7 +463,7 @@ fun AddExpenseSheet(
                         } else {
                             chosenDay.toCalendar().timeInMillis
                         }
-                        onSave(amt, finalCategory, noteText, activeBucket, timestamp)
+                        onSave(amt, finalCategory, noteText, activeBucket, timestamp, isRecurring)
                     }
                 },
                 modifier = Modifier

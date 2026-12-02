@@ -58,6 +58,7 @@ fun WantsAndNeedsScreen(
     val dailyNeedsSpent by viewModel.dailyNeedsSpent.collectAsState()
     val dailyWantsSpent by viewModel.dailyWantsSpent.collectAsState()
     val prevUnsorted by viewModel.previousMonthUnsortedItems.collectAsState()
+    val recurringNeedTitles by viewModel.recurringNeedTitles.collectAsState()
 
     val isEmptyState = !budgetPlan.hasBudget &&
         needsItems.isEmpty() &&
@@ -243,6 +244,7 @@ fun WantsAndNeedsScreen(
                             ""
                         },
                         items = needsItems,
+                        recurringTitles = recurringNeedTitles,
                         addLabel = "+ Add a need",
                         onToggleItem = { viewModel.toggleExpenseSorted(it) },
                         onEditItem = { viewModel.setEditingExpense(it) },
@@ -303,6 +305,7 @@ private fun BucketChecklistSection(
     subtitleSuffix: String = "",
     warningMessage: String? = null,
     items: List<Expense>,
+    recurringTitles: Set<String> = emptySet(),
     addLabel: String,
     onToggleItem: (Expense) -> Unit,
     onEditItem: (Expense) -> Unit,
@@ -437,11 +440,29 @@ private fun BucketChecklistSection(
                                 .weight(1f)
                                 .clickable { onEditItem(item) }
                         ) {
-                            Text(
-                                text = item.category,
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = item.category,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (recurringTitles.contains(item.category.trim().lowercase())) {
+                                    Surface(
+                                        shape = RoundedCornerShape(100.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = "Monthly",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             if (item.description.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
