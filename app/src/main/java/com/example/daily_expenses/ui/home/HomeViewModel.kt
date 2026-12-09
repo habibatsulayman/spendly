@@ -321,6 +321,77 @@ object IslamicQuotesProvider {
     }
 }
 
+data class QuickLogSuggestion(
+    val category: String,
+    val description: String,
+    val amount: Double,
+    val count: Int
+) {
+    val displayTitle: String
+        get() = if (description.isNotBlank()) "$category · $description" else category
+}
+
+data class UndoSnackbarEvent(
+    val id: Long = System.nanoTime(),
+    val message: String,
+    val onUndo: () -> Unit
+)
+
+internal fun computeQuickLogSuggestions(
+    allExpenses: List<Expense>,
+    limit: Int = 3
+): List<QuickLogSuggestion> {
+    return allExpenses
+        .filter { it.bucket == "Expense" && it.amount > 0.0 }
+        .groupBy { Triple(it.category.trim().lowercase(), it.description.trim().lowercase(), it.amount) }
+        .values
+        .filter { it.size >= 2 }
+        .sortedWith(
+            compareByDescending<List<Expense>> { it.size }
+                .thenByDescending { group -> group.maxOf { it.date } }
+        )
+        .take(limit)
+        .map { group ->
+            val latest = group.maxBy { it.date }
+            QuickLogSuggestion(
+                category = latest.category.trim(),
+                description = latest.description.trim(),
+                amount = latest.amount,
+                count = group.size
+            )
+        }
+}
+
+internal fun computeLoggingStreak(
+    allExpenses: List<Expense>,
+    today: SelectedDay = SelectedDay.today()
+): Int {
+    val activeDays = allExpenses
+        .filter { it.bucket == "Expense" || (it.isSorted && it.bucket != "Income") }
+        .map { expense ->
+            val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
+            Triple(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+        }
+        .toSet()
+
+    if (activeDays.isEmpty()) return 0
+
+    fun keyFor(day: SelectedDay) = Triple(day.year, day.month, day.dayOfMonth)
+
+    var cursor = when {
+        activeDays.contains(keyFor(today)) -> today
+        activeDays.contains(keyFor(today.previousDay())) -> today.previousDay()
+        else -> return 0
+    }
+
+    var streak = 0
+    while (activeDays.contains(keyFor(cursor))) {
+        streak += 1
+        cursor = cursor.previousDay()
+    }
+    return streak
+}
+
 data class RecurringNeedTemplate(
     val title: String,
     val note: String = "",
@@ -364,13 +435,17 @@ class HomeViewModel(
     private val _budgetVersion = MutableStateFlow(0L)
     val budgetVersion: StateFlow<Long> = _budgetVersion
 
+    // ─── App-wide Undo Snackbar Events ──────────────────────────────────────
+    private val _snackbarEvents = MutableSharedFlow<UndoSnackbarEvent>(extraBufferCapacity = 4)
+    val snackbarEvents: SharedFlow<UndoSnackbarEvent> = _snackbarEvents.asSharedFlow()
+
     // ─── Recurring Monthly Needs (e.g. Data) ────────────────────────────────
     private val _recurringNeeds = MutableStateFlow(loadRecurringNeeds())
     val recurringNeeds: StateFlow<List<RecurringNeedTemplate>> = _recurringNeeds
 
     val recurringNeedTitles: StateFlow<Set<String>> = _recurringNeeds
         .map { list -> list.map { it.title.trim().lowercase() }.toSet() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _recurringNeeds.value.map { it.title.trim().lowercase() }.toSet())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _recurringNeeds.value.map { it.title.trim().lowercase() }.toSet())
 
     // ─── Gentle Daily Log Reminder State ────────────────────────────────────
     private val _reminderEnabled = MutableStateFlow(
@@ -548,6 +623,18 @@ class HomeViewModel(
     private val _selectedDay = MutableStateFlow(SelectedDay.today())
     val selectedDay: StateFlow<SelectedDay> = _selectedDay
 
+    // ─── All-expenses derived insights for Home (Streak + Quick Log) ────────
+    val loggingStreak: StateFlow<Int> = combine(
+        repository.getAllExpenses(),
+        _selectedDay
+    ) { all, _ ->
+        computeLoggingStreak(all, SelectedDay.today())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val quickLogSuggestions: StateFlow<List<QuickLogSuggestion>> = repository.getAllExpenses()
+        .map { all -> computeQuickLogSuggestions(all, limit = 3) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     fun selectDay(day: SelectedDay) {
         _selectedDay.value = day
     }
@@ -583,11 +670,40 @@ class HomeViewModel(
             repository.getExpensesForDate(day.year, day.month, day.dayOfMonth)
                 .map { list -> list.filter { it.bucket == "Expense" || (it.isSorted && it.bucket != "Income") } }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val totalSpentToday: StateFlow<Double> = todayExpenses
         .map { list -> list.sumOf { it.amount } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
+
+    // ─── Live Needs & Wants Remaining Balances for Home Screen's Active Month ─
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val homeMonthAllocation: StateFlow<WantsAndNeedsAllocation> = combine(
+        _selectedDay
+            .map { MonthYear(it.year, it.month) }
+            .distinctUntilChanged()
+            .flatMapLatest { month ->
+                repository.getExpensesForMonth(month.year, month.month).map { month to it }
+            },
+        _budgetVersion
+    ) { (month, items), _ ->
+        val loggedIncome = items.filter { it.bucket == "Income" }.sumOf { it.amount }
+        val plan = loadBudgetPlanFor(month).withLoggedIncome(loggedIncome)
+        val sortedNeeds = items.filter { it.bucket == "Needs" && it.isSorted }.sumOf { it.amount }
+        val sortedWants = items.filter { it.bucket == "Wants" && it.isSorted }.sumOf { it.amount }
+        val dailyNeeds = items.filter { it.bucket == "Expense" && CategoryHelper.isDailyNeedExpense(it) }.sumOf { it.amount }
+        val dailyWants = items.filter { it.bucket == "Expense" && !CategoryHelper.isDailyNeedExpense(it) }.sumOf { it.amount }
+        calculateWantsAndNeedsAllocation(
+            needsBudget = plan.needsBudget,
+            wantsBudget = plan.wantsBudget,
+            needsSortedRaw = sortedNeeds + dailyNeeds,
+            wantsSortedRaw = sortedWants + dailyWants
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        calculateWantsAndNeedsAllocation(0.0, 0.0, 0.0, 0.0)
+    )
 
     // ─── Daily budget (defaults to 5,000) ───────────────────────────────────
     private val _dailyBudget = MutableStateFlow(prefs.getFloat("daily_budget", 5000f).toDouble())
@@ -625,23 +741,23 @@ class HomeViewModel(
         .flatMapLatest { m ->
             repository.getExpensesForMonth(m.year, m.month)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val incomeItems: StateFlow<List<Expense>> = selectedMonthItems
         .map { list -> list.filter { it.bucket == "Income" }.sortedByDescending { it.date } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val totalLoggedIncome: StateFlow<Double> = incomeItems
         .map { list -> list.sumOf { it.amount } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
 
     val needsItems: StateFlow<List<Expense>> = selectedMonthItems
         .map { list -> list.filter { it.bucket == "Needs" }.sortedBy { it.id } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val wantsItems: StateFlow<List<Expense>> = selectedMonthItems
         .map { list -> list.filter { it.bucket == "Wants" }.sortedBy { it.id } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Daily expenses ("Expense") mapped to Needs (Food, Transport, Data, Sadaqah) or Wants (Other)
     val dailyNeedsSpent: StateFlow<Double> = selectedMonthItems
@@ -650,7 +766,7 @@ class HomeViewModel(
                 it.bucket == "Expense" && CategoryHelper.isDailyNeedExpense(it)
             }.sumOf { it.amount }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
 
     val dailyWantsSpent: StateFlow<Double> = selectedMonthItems
         .map { list ->
@@ -658,7 +774,7 @@ class HomeViewModel(
                 it.bucket == "Expense" && !CategoryHelper.isDailyNeedExpense(it)
             }.sumOf { it.amount }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0.0)
 
     // ─── Monthly 50:30:20 Budget Plan for Selected Month ────────────────────
     private val _storedBudgetPlan = MutableStateFlow(loadBudgetPlanFor(_selectedMonth.value))
@@ -670,7 +786,7 @@ class HomeViewModel(
         totalLoggedIncome
     ) { stored, loggedIncome ->
         stored.withLoggedIncome(loggedIncome)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _storedBudgetPlan.value)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, _storedBudgetPlan.value)
 
     private fun keyPrefix(m: MonthYear) = "budget_${m.year}_${m.month}_"
 
@@ -811,7 +927,7 @@ class HomeViewModel(
             repository.getExpensesForMonth(prev.year, prev.month)
                 .map { list -> list.filter { (it.bucket == "Needs" || it.bucket == "Wants") && !it.isSorted } }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     fun carryOverUnsortedFromPreviousMonth() {
         viewModelScope.launch {
@@ -937,18 +1053,66 @@ class HomeViewModel(
         }
     }
 
+    fun quickLogExpense(suggestion: QuickLogSuggestion) {
+        viewModelScope.launch {
+            val day = _selectedDay.value
+            val dateToUse = if (day.isToday) System.currentTimeMillis() else day.toCalendar().timeInMillis
+            val created = Expense(
+                amount = suggestion.amount,
+                category = suggestion.category,
+                description = suggestion.description,
+                date = dateToUse,
+                bucket = "Expense",
+                isSorted = true
+            )
+            repository.addExpense(created)
+            _snackbarEvents.tryEmit(
+                UndoSnackbarEvent(
+                    message = "Logged ${suggestion.displayTitle} · ₦${formatAmount(suggestion.amount)}",
+                    onUndo = {
+                        viewModelScope.launch {
+                            val match = repository.getAllExpenses().first().firstOrNull {
+                                it.date == dateToUse &&
+                                    it.amount == suggestion.amount &&
+                                    it.category == suggestion.category &&
+                                    it.description == suggestion.description
+                            }
+                            if (match != null) {
+                                repository.deleteExpense(match)
+                            }
+                        }
+                    }
+                )
+            )
+        }
+    }
+
     fun deleteExpense(expense: Expense) {
         viewModelScope.launch {
+            var dismissalKey: String? = null
             if (expense.bucket == "Needs") {
                 val key = expense.category.trim().lowercase()
                 if (isRecurringNeed(expense.category)) {
                     val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
-                    prefs.edit()
-                        .putBoolean("recurring_dismissed_${cal.get(Calendar.YEAR)}_${cal.get(Calendar.MONTH)}_$key", true)
-                        .apply()
+                    dismissalKey = "recurring_dismissed_${cal.get(Calendar.YEAR)}_${cal.get(Calendar.MONTH)}_$key"
+                    prefs.edit().putBoolean(dismissalKey, true).apply()
                 }
             }
             repository.deleteExpense(expense)
+            val savedDismissalKey = dismissalKey
+            _snackbarEvents.tryEmit(
+                UndoSnackbarEvent(
+                    message = "Deleted ${expense.category} · ₦${formatAmount(expense.amount)}",
+                    onUndo = {
+                        viewModelScope.launch {
+                            if (savedDismissalKey != null) {
+                                prefs.edit().remove(savedDismissalKey).apply()
+                            }
+                            repository.addExpense(expense)
+                        }
+                    }
+                )
+            )
         }
     }
 }

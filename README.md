@@ -34,13 +34,13 @@ Because I am the only user I had to design for, I could make strong choices: no 
 
 | Feature | What it does |
 | --- | --- |
-| **Daily spending & past-day logging** | Track today's total on the home screen, or select any previous date from the calendar to view or log forgotten daily expenses. |
+| **Daily spending, Needs/Wants balance & streak** | Track today's total on Home with your live **Needs left** and **Wants left** balances right underneath, a consecutive-day logging streak pill, one-tap **Quick log** chips for repeated spends, and past-day logging from the calendar. |
 | **Taslim greeting & Islamic reminders** | Warm taslim greeting (`Assalamu alaykum, Habeebah` / `dear Habeebah` / `Habibti` / `lovely` / `dearest`) paired with 24 soul-lifting Qur'an and Hadith reminders on wealth, charity, and barakah that rotate every 3 hours (or cycle on tap). |
-| **Quick add keypad** | Log an expense (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income stream using a custom number pad, category chips, date selector, and an optional note. |
-| **Budget & Income screen** | Log multiple income streams as they come in (`Salary`, `Gift / Dash`, `Side Gig`, `Other`)—even ahead of time for an upcoming month. Your monthly total and **50:30:20** (or custom ratio) split update automatically. |
-| **Wants & Needs checklist & Recurring Needs** | A dedicated monthly checklist for Needs, Wants, and Investment. Add items, toggle *"Repeat every month"* on fixed Needs (with `Data` pre-configured), tick them off when sorted, edit or delete items with one tap, or carry over unsorted items from last month. |
+| **Quick add keypad & Delete Undo** | Log an expense (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income stream using a custom number pad, category chips, date selector, and optional note — with an app-wide **Undo** snackbar after deletions or quick logs. |
+| **Budget & Income screen** | Log multiple income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) even ahead of time for an upcoming month, and view your live **50:30:20** (or custom ratio) split. |
+| **Wants & Needs checklist & Quiet celebrations** | A dedicated monthly checklist for Needs, Wants, and Investment. Toggle *"Repeat every month"* on fixed Needs (with `Data` pre-configured), tick items off with gentle milestone celebrations when Investment or all Needs are sorted, or carry over unsorted items from last month. |
 | **Live budget tracking & Wants overflow protection** | As you tick items off, each category updates in real time. Daily `Food`, `Transport`, `Data`, `Personal Care`, and `Sadaqah` expenses automatically deduct from **Needs**, while `Other` expenses deduct from **Wants**. When **Wants** reaches ₦0 left, a warning banner appears and any excess automatically overflows into **Needs**. |
-| **Merged Insights, Category Filter & Milestones** | One screen: this month's total (including sorted Investment), tap `"Spent this month"` or any category in the donut chart to open the searchable, filterable monthly transactions list, 50:30:20 budget progress, an **All-time milestones** card (Total Invested & Total Sadaqah), and past months history with `% vs prev` badges. |
+| **Merged Insights, Wrap-Up & 7-Day Rhythm** | One screen: this month's total (including sorted Investment), a warm **Monthly wrap-up** reflection shown on the last day of the month, clickable category donut chart & searchable/filterable monthly transactions list, interactive **Last 7 days** bar chart, **All-time milestones** (Total Invested & Total Sadaqah since Nov 2026), and past months history with `% vs prev` badges. |
 | **Gentle daily log reminder** | Optional evening notification (default 8:30 PM, customizable via the bell icon on Home) nudging you to log the day's spending before bed. |
 | **Light & Dark themes** | Warm beige with forest & sage accents in light mode, and deep forest with sage accents in dark mode. |
 | **App icon** | A progress ring with a tick: a month getting sorted. |
@@ -75,11 +75,11 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 
 | Screen | Purpose |
 | --- | --- |
-| **Home** | Taslim greeting, gentle daily log reminder bell, rotating Islamic reminders on wealth & charity, date selector (today or any past day), daily progress bar, and transactions |
+| **Home** | Taslim greeting, daily log reminder bell, rotating Islamic reminders, date selector, today's total + live **Needs/Wants left** + logging streak, one-tap **Quick log** chips, and transactions |
 | **Budget & Income** | Total monthly income, live 50:30:20 / custom ratio split, `Edit budget`, and all logged income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) |
-| **Wants & Needs** | The monthly checklist for Needs (with recurring `Monthly` items like `Data`), Wants, and Investment, with remaining budget, Wants-exhausted overflow warning, and one-tap delete |
+| **Wants & Needs** | Monthly checklist for Needs (with recurring `Monthly` items like `Data`), Wants, and Investment, quiet milestone celebrations, Wants-exhausted overflow warning, and one-tap delete with Undo |
 | **Add / Edit sheet** | Amount first, date picker, number pad, category (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income source chips, optional note, and *"Repeat every month"* toggle for Needs |
-| **Insights** | Month total, clickable category donut chart & searchable/filterable monthly transactions list, budget progress, All-time Invested & Sadaqah milestones, and past months history |
+| **Insights** | Month total, **Monthly wrap-up** reflection, clickable category donut chart & searchable/filterable monthly transactions list, interactive **Last 7 days** bar chart, All-time Invested & Sadaqah milestones, and past months history |
 
 Navigation has four tabs: **Home**, **Budget & Income**, **Wants & Needs**, and **Insights**.
 

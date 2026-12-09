@@ -14,8 +14,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.*
@@ -34,10 +37,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -48,24 +54,28 @@ import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.notifications.formatReminderTime
 import kotlinx.coroutines.delay
 import java.util.*
+import kotlin.math.abs
 
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
     onAddClick: () -> Unit,
-    onAddIncomeClick: () -> Unit = {}
+    onAddIncomeClick: () -> Unit = {},
+    onOpenWantsAndNeeds: () -> Unit = {}
 ) {
     val expenses by viewModel.todayExpenses.collectAsState()
     val totalToday by viewModel.totalSpentToday.collectAsState()
-    val dailyBudget by viewModel.dailyBudget.collectAsState()
+    val homeAllocation by viewModel.homeMonthAllocation.collectAsState()
+    val loggingStreak by viewModel.loggingStreak.collectAsState()
+    val quickLogSuggestions by viewModel.quickLogSuggestions.collectAsState()
     val selectedDay by viewModel.selectedDay.collectAsState()
     val reminderEnabled by viewModel.reminderEnabled.collectAsState()
     val reminderHour by viewModel.reminderHour.collectAsState()
     val reminderMinute by viewModel.reminderMinute.collectAsState()
-    var showDailyBudgetDialog by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
     // Keep current time updated for greeting & 3-hour quote loop, and refresh on ON_RESUME
@@ -253,14 +263,78 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                 }
 
-                // ── Spent today / Spent on <day> card ───────────────────────
+                // ── Spent today + Needs/Wants left + Logging Streak card ────
                 item {
                     SpentTodayCard(
                         headerLabel = selectedDay.cardHeaderLabel,
                         totalSpent = totalToday,
-                        dailyBudget = dailyBudget,
-                        onCardClick = { showDailyBudgetDialog = true }
+                        needsLeft = homeAllocation.needsLeft,
+                        wantsLeft = homeAllocation.wantsLeft,
+                        isWantsExhausted = homeAllocation.isWantsExhausted,
+                        loggingStreak = loggingStreak,
+                        onCardClick = onOpenWantsAndNeeds
                     )
+                }
+
+                // ── One-Tap Quick Log Chips for Frequent Daily Spends ───────
+                if (quickLogSuggestions.isNotEmpty()) {
+                    item {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Quick log",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                quickLogSuggestions.forEach { suggestion ->
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.quickLogExpense(suggestion)
+                                        },
+                                        shape = RoundedCornerShape(100.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "+",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = suggestion.displayTitle,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "₦${formatAmount(suggestion.amount)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // ── Day header + Quick "+ Add income" pill ──────────────────
@@ -390,17 +464,6 @@ fun HomeScreen(
         }
     }
 
-    if (showDailyBudgetDialog) {
-        DailyBudgetDialog(
-            currentBudget = dailyBudget,
-            onDismiss = { showDailyBudgetDialog = false },
-            onSave = {
-                viewModel.setDailyBudget(it)
-                showDailyBudgetDialog = false
-            }
-        )
-    }
-
     if (showReminderDialog) {
         DailyReminderDialog(
             enabled = reminderEnabled,
@@ -472,16 +535,12 @@ fun IslamicQuoteCard(
 fun SpentTodayCard(
     headerLabel: String = "Spent today",
     totalSpent: Double,
-    dailyBudget: Double,
+    needsLeft: Double,
+    wantsLeft: Double,
+    isWantsExhausted: Boolean = false,
+    loggingStreak: Int = 0,
     onCardClick: () -> Unit
 ) {
-    val progress = if (dailyBudget > 0) (totalSpent / dailyBudget).toFloat().coerceIn(0f, 1f) else 0f
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress,
-        animationSpec = tween(600),
-        label = "daily_budget_progress"
-    )
-
     Surface(
         onClick = onCardClick,
         modifier = Modifier
@@ -492,11 +551,42 @@ fun SpentTodayCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = headerLabel,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = headerLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (loggingStreak >= 1) {
+                    Surface(
+                        shape = RoundedCornerShape(100.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "$loggingStreak-day streak",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "₦${formatAmount(totalSpent)}",
@@ -507,20 +597,54 @@ fun SpentTodayCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline)
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline,
+                thickness = 1.dp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Needs left",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${if (needsLeft < 0) "-" else ""}₦${formatAmount(abs(needsLeft))}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (needsLeft < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedProgress)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .width(1.dp)
+                        .height(28.dp)
+                        .background(MaterialTheme.colorScheme.outline)
                 )
+
+                Spacer(modifier = Modifier.width(16.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Wants left",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "₦${formatAmount(wantsLeft.coerceAtLeast(0.0))}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isWantsExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
     }

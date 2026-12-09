@@ -1,5 +1,6 @@
 package com.example.daily_expenses.ui.summary
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,6 +16,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Search
@@ -55,39 +59,11 @@ fun SummaryScreen(
     homeViewModel: HomeViewModel
 ) {
     val selectedMonth by homeViewModel.selectedMonth.collectAsState()
-    val budgetPlan by homeViewModel.budgetPlan.collectAsState()
-    val budgetVersion by homeViewModel.budgetVersion.collectAsState()
-    val needsItems by homeViewModel.needsItems.collectAsState()
-    val wantsItems by homeViewModel.wantsItems.collectAsState()
-    val dailyNeedsSpent by homeViewModel.dailyNeedsSpent.collectAsState()
-    val dailyWantsSpent by homeViewModel.dailyWantsSpent.collectAsState()
-
-    val needsRaw = needsItems.filter { it.isSorted }.sumOf { it.amount } + dailyNeedsSpent
-    val wantsRaw = wantsItems.filter { it.isSorted }.sumOf { it.amount } + dailyWantsSpent
-    val allocation = calculateWantsAndNeedsAllocation(
-        needsBudget = budgetPlan.needsBudget,
-        wantsBudget = budgetPlan.wantsBudget,
-        needsSortedRaw = needsRaw,
-        wantsSortedRaw = wantsRaw
-    )
-    val needsSorted = allocation.effectiveNeedsSorted
-    val wantsSorted = allocation.effectiveWantsCapped
-    val investSorted = if (budgetPlan.investmentSorted) budgetPlan.investmentBudget else 0.0
-
-    LaunchedEffect(selectedMonth, investSorted, budgetPlan.investmentSortedAt, budgetVersion) {
-        summaryViewModel.selectMonth(selectedMonth.year, selectedMonth.month)
-        summaryViewModel.setInvestmentSortedAmount(investSorted, budgetPlan.investmentSortedAt)
-        summaryViewModel.setPastMonthInvestmentProvider(
-            revision = budgetVersion,
-            sortedMonthsProvider = { homeViewModel.getSortedInvestmentMonths() }
-        ) { year, month, loggedIncome ->
-            homeViewModel.getSortedInvestmentForMonth(year, month, loggedIncome)
-        }
-    }
-
     val summary by summaryViewModel.monthlySummary.collectAsState()
     val pastMonths by summaryViewModel.pastMonths.collectAsState()
     val milestones by summaryViewModel.allTimeMilestones.collectAsState()
+    val last7Days by summaryViewModel.last7DaysSpending.collectAsState()
+    val monthlyWrapUp by summaryViewModel.monthlyWrapUp.collectAsState()
     val extras = SpendlyThemeExtras.colors
 
     var showTransactionsDialog by remember { mutableStateOf(false) }
@@ -196,7 +172,14 @@ fun SummaryScreen(
                 }
             }
 
-            // ── 2. By category Card with Donut Chart ────────────────────────
+            // ── 2. Monthly Wrap-Up Reflection Card ──────────────────────────
+            monthlyWrapUp?.let { wrapUp ->
+                item {
+                    MonthlyWrapUpCard(text = wrapUp)
+                }
+            }
+
+            // ── 3. By category Card with Donut Chart ────────────────────────
             item {
                 ByCategoryDonutCard(
                     categoryTotals = summary.categoryTotals,
@@ -208,24 +191,21 @@ fun SummaryScreen(
                 )
             }
 
-            // ── 3. Budget Card (Needs / Wants / Investment) ─────────────────
-            item {
-                InsightsBudgetCard(
-                    budgetPlan = budgetPlan,
-                    needsSorted = needsSorted,
-                    wantsSorted = wantsSorted,
-                    investSorted = investSorted
-                )
+            // ── 4. 7-Day Spending Rhythm Bar Chart ──────────────────────────
+            if (last7Days.any { it.amount > 0.0 }) {
+                item {
+                    Last7DaysRhythmCard(bars = last7Days)
+                }
             }
 
-            // ── 4. All-Time Investment & Sadaqah Milestones ─────────────────
+            // ── 5. All-Time Investment & Sadaqah Milestones ─────────────────
             if (milestones.totalInvested > 0.0 || milestones.totalSadaqah > 0.0) {
                 item {
                     AllTimeMilestonesCard(milestones = milestones)
                 }
             }
 
-            // ── 4. Past months Section ──────────────────────────────────────
+            // ── 6. Past months Section ──────────────────────────────────────
             if (pastMonths.isNotEmpty()) {
                 item {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -660,13 +640,26 @@ private fun ByCategoryDonutCard(
     palette: List<Color>,
     onCategoryClick: (String) -> Unit
 ) {
+    val collapsedLimit = 4
+    var isExpanded by remember(categoryTotals) { mutableStateOf(false) }
+    val hasMore = categoryTotals.size > collapsedLimit
+    val visibleCategories = if (isExpanded || !hasMore) {
+        categoryTotals
+    } else {
+        categoryTotals.take(collapsedLimit)
+    }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(20.dp)
+                .animateContentSize()
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -686,18 +679,18 @@ private fun ByCategoryDonutCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Donut Ring Chart
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp),
+                    .height(136.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val trackColor = MaterialTheme.colorScheme.outline
-                Canvas(modifier = Modifier.size(136.dp)) {
-                    val strokeWidth = 26.dp.toPx()
+                Canvas(modifier = Modifier.size(128.dp)) {
+                    val strokeWidth = 24.dp.toPx()
                     val diameter = size.minDimension - strokeWidth
                     val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
                     val arcSize = Size(diameter, diameter)
@@ -732,7 +725,7 @@ private fun ByCategoryDonutCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             if (categoryTotals.isEmpty()) {
                 Text(
@@ -742,7 +735,7 @@ private fun ByCategoryDonutCard(
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    categoryTotals.forEachIndexed { idx, item ->
+                    visibleCategories.forEachIndexed { idx, item ->
                         val dotColor = palette.getOrElse(idx % palette.size) { MaterialTheme.colorScheme.primary }
                         Row(
                             modifier = Modifier
@@ -793,6 +786,45 @@ private fun ByCategoryDonutCard(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
+                        }
+                    }
+
+                    if (hasMore) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline,
+                            thickness = 1.dp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { isExpanded = !isExpanded }
+                                .padding(top = 10.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isExpanded) {
+                                    "Show less"
+                                } else {
+                                    "Show ${categoryTotals.size - collapsedLimit} more"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (isExpanded) {
+                                    Icons.Filled.KeyboardArrowUp
+                                } else {
+                                    Icons.Filled.KeyboardArrowDown
+                                },
+                                contentDescription = if (isExpanded) "Collapse categories" else "Expand categories",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
@@ -934,90 +966,161 @@ private fun AllTimeMilestonesCard(
 }
 
 @Composable
-private fun InsightsBudgetCard(
-    budgetPlan: MonthlyBudgetPlan,
-    needsSorted: Double,
-    wantsSorted: Double,
-    investSorted: Double
-) {
+private fun MonthlyWrapUpCard(text: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Monthly wrap-up",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Last7DaysRhythmCard(bars: List<DailySpendBar>) {
+    var selectedIndex by remember(bars) {
+        mutableIntStateOf(bars.indexOfLast { it.isToday }.coerceAtLeast(0))
+    }
+    val selectedBar = bars.getOrNull(selectedIndex)
+    val maxAmount = remember(bars) { bars.maxOfOrNull { it.amount }?.coerceAtLeast(1.0) ?: 1.0 }
+    val weekTotal = remember(bars) { bars.sumOf { it.amount } }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                text = "Budget",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Last 7 days",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "₦${formatAmount(weekTotal)} total",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (selectedBar != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "₦${formatAmount(selectedBar.amount)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (selectedBar.isToday) "Today" else selectedBar.fullDateLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
-            BudgetProgressRow(
-                label = "Needs",
-                sortedSpent = needsSorted,
-                budget = budgetPlan.needsBudget
-            )
+            Spacer(modifier = Modifier.height(18.dp))
 
-            BudgetProgressRow(
-                label = "Investment",
-                sortedSpent = investSorted,
-                budget = budgetPlan.investmentBudget
-            )
-
-            BudgetProgressRow(
-                label = "Wants",
-                sortedSpent = wantsSorted,
-                budget = budgetPlan.wantsBudget
-            )
-        }
-    }
-}
-
-@Composable
-private fun BudgetProgressRow(
-    label: String,
-    sortedSpent: Double,
-    budget: Double
-) {
-    val left = (budget - sortedSpent).coerceAtLeast(0.0)
-    val progress = if (budget > 0) (sortedSpent / budget).toFloat().coerceIn(0f, 1f) else 0f
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "₦${formatAmount(left)} left of ₦${formatAmount(budget)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.outline)
-        ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
+                    .fillMaxWidth()
+                    .height(112.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                bars.forEachIndexed { idx, bar ->
+                    val isSelected = idx == selectedIndex
+                    val heightFraction = if (bar.amount <= 0.0) {
+                        0.06f
+                    } else {
+                        (bar.amount / maxAmount).toFloat().coerceIn(0.12f, 1f)
+                    }
+                    val barColor = when {
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        bar.amount > 0.0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { selectedIndex = idx }
+                            .padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(82.dp)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(22.dp)
+                                    .fillMaxHeight(heightFraction)
+                                    .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(barColor)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = bar.dayLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

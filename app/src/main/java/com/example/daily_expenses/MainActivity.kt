@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
@@ -77,8 +80,40 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
     val editingExpense by homeViewModel.editingExpense.collectAsState()
     val selectedDay by homeViewModel.selectedDay.collectAsState()
     val selectedMonth by homeViewModel.selectedMonth.collectAsState()
+    val budgetPlan by homeViewModel.budgetPlan.collectAsState()
+    val budgetVersion by homeViewModel.budgetVersion.collectAsState()
+    val investSorted = if (budgetPlan.investmentSorted) budgetPlan.investmentBudget else 0.0
     var showAddSheet by remember { mutableStateOf(false) }
     var addSheetInitialBucket by remember { mutableStateOf("Expense") }
+
+    // Keep SummaryViewModel continuously synced in the background so switching to Insights
+    // renders up-to-date totals immediately with zero flicker.
+    LaunchedEffect(selectedMonth, investSorted, budgetPlan.investmentSortedAt, budgetVersion) {
+        summaryViewModel.selectMonth(selectedMonth.year, selectedMonth.month)
+        summaryViewModel.setInvestmentSortedAmount(investSorted, budgetPlan.investmentSortedAt)
+        summaryViewModel.setPastMonthInvestmentProvider(
+            revision = budgetVersion,
+            sortedMonthsProvider = { homeViewModel.getSortedInvestmentMonths() }
+        ) { year, month, loggedIncome ->
+            homeViewModel.getSortedInvestmentForMonth(year, month, loggedIncome)
+        }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        homeViewModel.snackbarEvents.collect { event ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                event.onUndo()
+            }
+        }
+    }
 
     LaunchedEffect(editingExpense) {
         if (editingExpense != null) {
@@ -89,6 +124,17 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    actionColor = MaterialTheme.colorScheme.primary,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                )
+            }
+        },
         bottomBar = {
             val navBackStackEntry by navController.currentBackStackEntryAsState()
             val currentDestination = navBackStackEntry?.destination
@@ -142,7 +188,11 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
         NavHost(
             navController = navController,
             startDestination = "home",
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(innerPadding),
+            enterTransition = { fadeIn(animationSpec = tween(110)) },
+            exitTransition = { fadeOut(animationSpec = tween(90)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+            popExitTransition = { fadeOut(animationSpec = tween(90)) }
         ) {
             composable("home") {
                 HomeScreen(
@@ -156,6 +206,13 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                         homeViewModel.setEditingExpense(null)
                         addSheetInitialBucket = "Income"
                         showAddSheet = true
+                    },
+                    onOpenWantsAndNeeds = {
+                        navController.navigate("wants_needs") {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }

@@ -12,11 +12,15 @@ import com.example.daily_expenses.ui.home.MonthlyBudgetPlan
 import com.example.daily_expenses.ui.home.RecurringNeedTemplate
 import com.example.daily_expenses.ui.home.SelectedDay
 import com.example.daily_expenses.ui.home.calculateWantsAndNeedsAllocation
+import com.example.daily_expenses.ui.home.computeLoggingStreak
+import com.example.daily_expenses.ui.home.computeQuickLogSuggestions
 import com.example.daily_expenses.ui.home.decodeRecurringNeeds
 import com.example.daily_expenses.ui.home.encodeRecurringNeeds
 import com.example.daily_expenses.ui.home.greetingForHour
 import com.example.daily_expenses.ui.home.isCurrentOrFutureMonth
 import com.example.daily_expenses.ui.summary.SummaryViewModel
+import com.example.daily_expenses.ui.summary.buildMonthlyWrapUp
+import com.example.daily_expenses.ui.summary.isLastDayOfSelectedMonth
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -653,5 +657,108 @@ class SpendlyFeaturesTest {
         assertEquals(5_600.0, otherCategory.amount, 0.001)
         assertEquals(100.0, sadaqahCategory.amount, 0.001)
         assertEquals(2_500.0, transportCategory.amount, 0.001)
+    }
+
+    // ─── 15. Logging Streak, Quick Log Suggestions, 7-Day Rhythm & Wrap-Up ──
+
+    @Test
+    fun `computeLoggingStreak counts consecutive days ending today or yesterday`() {
+        val today = SelectedDay(2026, Calendar.DECEMBER, 9)
+        val day8 = today.previousDay()
+        val day7 = day8.previousDay()
+        val day5 = day7.previousDay().previousDay() // gap on Dec 6
+
+        val expensesWithToday = listOf(
+            Expense(amount = 100.0, category = "Sadaqah", description = "Ateeq", date = today.toCalendar().timeInMillis, bucket = "Expense"),
+            Expense(amount = 500.0, category = "Food", description = "Snack", date = day8.toCalendar().timeInMillis, bucket = "Expense"),
+            Expense(amount = 1_000.0, category = "Transport", description = "Bus", date = day7.toCalendar().timeInMillis, bucket = "Expense"),
+            Expense(amount = 2_000.0, category = "Food", description = "Lunch", date = day5.toCalendar().timeInMillis, bucket = "Expense")
+        )
+        assertEquals(3, computeLoggingStreak(expensesWithToday, today))
+
+        // If today has no expense yet, streak ending yesterday is still preserved
+        val expensesUntilYesterday = expensesWithToday.drop(1)
+        assertEquals(2, computeLoggingStreak(expensesUntilYesterday, today))
+
+        // Only Income entries do not count toward spending log streak
+        val incomeOnly = listOf(
+            Expense(amount = 130_000.0, category = "Salary", description = "", date = today.toCalendar().timeInMillis, bucket = "Income")
+        )
+        assertEquals(0, computeLoggingStreak(incomeOnly, today))
+    }
+
+    @Test
+    fun `computeQuickLogSuggestions returns frequent repeated daily spends`() {
+        val t = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 9, 10, 0, 0) }.timeInMillis
+        val all = listOf(
+            Expense(amount = 100.0, category = "Sadaqah", description = "Ateeq", date = t, bucket = "Expense"),
+            Expense(amount = 100.0, category = "Sadaqah", description = "Ateeq", date = t - 86_400_000L, bucket = "Expense"),
+            Expense(amount = 100.0, category = "Sadaqah", description = "Ateeq", date = t - 172_800_000L, bucket = "Expense"),
+            Expense(amount = 1_000.0, category = "Transport", description = "", date = t, bucket = "Expense"),
+            Expense(amount = 1_000.0, category = "Transport", description = "", date = t - 86_400_000L, bucket = "Expense"),
+            Expense(amount = 4_500.0, category = "Food", description = "One-off dinner", date = t, bucket = "Expense"),
+            Expense(amount = 130_000.0, category = "Salary", description = "", date = t, bucket = "Income"),
+            Expense(amount = 130_000.0, category = "Salary", description = "", date = t - 86_400_000L, bucket = "Income")
+        )
+
+        val suggestions = computeQuickLogSuggestions(all, limit = 3)
+        assertEquals(2, suggestions.size)
+        assertEquals("Sadaqah", suggestions[0].category)
+        assertEquals("Ateeq", suggestions[0].description)
+        assertEquals(100.0, suggestions[0].amount, 0.001)
+        assertEquals("Transport", suggestions[1].category)
+        assertEquals(1_000.0, suggestions[1].amount, 0.001)
+    }
+
+    @Test
+    fun `computeLast7DaysSpending and buildMonthlyWrapUp produce accurate summaries`() {
+        val today = SelectedDay(2026, Calendar.DECEMBER, 9)
+        val summaryViewModel = SummaryViewModel(repository)
+        val expenses = listOf(
+            Expense(amount = 2_000.0, category = "Food", description = "Lunch", date = today.toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
+            Expense(amount = 1_500.0, category = "Transport", description = "", date = today.previousDay().toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
+            Expense(amount = 130_000.0, category = "Salary", description = "", date = today.toCalendar().timeInMillis, bucket = "Income", isSorted = true)
+        )
+
+        val bars = summaryViewModel.computeLast7DaysSpending(expenses, today)
+        assertEquals(7, bars.size)
+        assertTrue(bars.last().isToday)
+        assertEquals(2_000.0, bars.last().amount, 0.001)
+        assertEquals(1_500.0, bars[5].amount, 0.001)
+        assertEquals(0.0, bars[0].amount, 0.001)
+
+        val wrapUpLess = buildMonthlyWrapUp(
+            monthName = "December",
+            currentTotal = 86_000.0,
+            previousMonthName = "November",
+            previousMonthTotal = 100_000.0,
+            investmentSortedAmount = 39_000.0,
+            sadaqahCount = 12
+        )
+        assertEquals(
+            "You spent 14% less than November, set aside ₦39,000 for Investment, and gave Sadaqah 12 times — Alhamdulillah.",
+            wrapUpLess
+        )
+
+        val wrapUpFirstMonth = buildMonthlyWrapUp(
+            monthName = "December",
+            currentTotal = 50_000.0,
+            previousMonthName = null,
+            previousMonthTotal = null,
+            investmentSortedAmount = 0.0,
+            sadaqahCount = 1
+        )
+        assertEquals(
+            "You've tracked ₦50,000 in December and gave Sadaqah once — Alhamdulillah.",
+            wrapUpFirstMonth
+        )
+
+        // Wrap-up only shows on the last day of the month
+        assertFalse(isLastDayOfSelectedMonth(2026, Calendar.DECEMBER, SelectedDay(2026, Calendar.DECEMBER, 9)))
+        assertTrue(isLastDayOfSelectedMonth(2026, Calendar.DECEMBER, SelectedDay(2026, Calendar.DECEMBER, 31)))
+        assertFalse(isLastDayOfSelectedMonth(2026, Calendar.NOVEMBER, SelectedDay(2026, Calendar.DECEMBER, 31)))
+        assertTrue(isLastDayOfSelectedMonth(2026, Calendar.FEBRUARY, SelectedDay(2026, Calendar.FEBRUARY, 28)))
+        assertFalse(isLastDayOfSelectedMonth(2028, Calendar.FEBRUARY, SelectedDay(2028, Calendar.FEBRUARY, 28)))
+        assertTrue(isLastDayOfSelectedMonth(2028, Calendar.FEBRUARY, SelectedDay(2028, Calendar.FEBRUARY, 29)))
     }
 }

@@ -5,9 +5,13 @@ import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.model.CategoryHelper
 import com.example.daily_expenses.data.model.MonthlyAggregate
 import com.example.daily_expenses.data.repository.ExpenseRepository
+import com.example.daily_expenses.ui.home.SelectedDay
+import com.example.daily_expenses.ui.home.formatAmount
 import kotlinx.coroutines.flow.*
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class MonthlySummary(
     val totalAmount: Double,
@@ -35,7 +39,74 @@ data class AllTimeMilestones(
     val sadaqahCount: Int = 0
 )
 
-class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() {
+data class DailySpendBar(
+    val dayLabel: String,
+    val fullDateLabel: String,
+    val amount: Double,
+    val isToday: Boolean
+)
+
+internal fun isLastDayOfSelectedMonth(
+    selectedYear: Int,
+    selectedMonth: Int,
+    today: SelectedDay = SelectedDay.today()
+): Boolean {
+    if (today.year != selectedYear || today.month != selectedMonth) return false
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, selectedYear)
+        set(Calendar.MONTH, selectedMonth)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    val lastDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    return today.dayOfMonth == lastDay
+}
+
+internal fun buildMonthlyWrapUp(
+    monthName: String,
+    currentTotal: Double,
+    previousMonthName: String?,
+    previousMonthTotal: Double?,
+    investmentSortedAmount: Double,
+    sadaqahCount: Int
+): String? {
+    if (currentTotal <= 0.0) return null
+
+    val parts = mutableListOf<String>()
+
+    if (previousMonthName != null && previousMonthTotal != null && previousMonthTotal > 0.0) {
+        val pctDiff = ((currentTotal - previousMonthTotal) / previousMonthTotal) * 100.0
+        val roundedPct = abs(pctDiff).roundToInt()
+        when {
+            roundedPct == 0 -> parts.add("Your spending in $monthName is right in line with $previousMonthName")
+            pctDiff < 0 -> parts.add("You spent $roundedPct% less than $previousMonthName")
+            else -> parts.add("You spent $roundedPct% more than $previousMonthName")
+        }
+    } else {
+        parts.add("You've tracked ₦${formatAmount(currentTotal)} in $monthName")
+    }
+
+    if (investmentSortedAmount > 0.0) {
+        parts.add("set aside ₦${formatAmount(investmentSortedAmount)} for Investment")
+    }
+
+    if (sadaqahCount > 0) {
+        val timesLabel = if (sadaqahCount == 1) "once" else "$sadaqahCount times"
+        parts.add("gave Sadaqah $timesLabel")
+    }
+
+    val sentence = when (parts.size) {
+        1 -> parts[0]
+        2 -> "${parts[0]} and ${parts[1]}"
+        else -> "${parts[0]}, ${parts[1]}, and ${parts[2]}"
+    }
+
+    return "$sentence — Alhamdulillah."
+}
+
+class SummaryViewModel(
+    private val repository: ExpenseRepository,
+    sharingStarted: SharingStarted = SharingStarted.Lazily
+) : ViewModel() {
 
     private val monthLabelFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
 
@@ -49,8 +120,12 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
     )
     val selectedMonth: StateFlow<AvailableMonth> = _selectedMonth
 
-    private val _investmentSortedAmount = MutableStateFlow(0.0)
-    private val _investmentSortedAt = MutableStateFlow(0L)
+    private data class InvestmentSyncState(
+        val amount: Double = 0.0,
+        val sortedAt: Long = 0L
+    )
+
+    private val _investmentSync = MutableStateFlow(InvestmentSyncState())
     private val _pastMonthsRevision = MutableStateFlow(0L)
     private var pastMonthInvestmentProvider: ((year: Int, month: Int, loggedIncome: Double) -> Double)? = null
     private var sortedInvestmentMonthsProvider: (() -> List<Pair<Int, Int>>)? = null
@@ -62,10 +137,14 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
     ) {
         pastMonthInvestmentProvider = provider
         sortedInvestmentMonthsProvider = sortedMonthsProvider
-        _pastMonthsRevision.value = revision
+        if (_pastMonthsRevision.value != revision || revision == 0L) {
+            _pastMonthsRevision.value = revision + 1L
+        }
     }
 
     fun selectMonth(year: Int, month: Int) {
+        val current = _selectedMonth.value
+        if (current.year == year && current.month == month) return
         val cal = Calendar.getInstance().apply { set(year, month, 1) }
         _selectedMonth.value = AvailableMonth(
             label = monthLabelFormat.format(cal.time),
@@ -75,8 +154,10 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
     }
 
     fun setInvestmentSortedAmount(amount: Double, sortedAt: Long = 0L) {
-        _investmentSortedAmount.value = amount
-        _investmentSortedAt.value = sortedAt
+        val next = InvestmentSyncState(amount = amount, sortedAt = sortedAt)
+        if (_investmentSync.value != next) {
+            _investmentSync.value = next
+        }
     }
 
     // ── Summary for selected month (Daily expenses + sorted Needs, Wants & Investment) ──
@@ -85,13 +166,12 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
         _selectedMonth.flatMapLatest { selected ->
             repository.getExpensesForMonth(selected.year, selected.month)
         },
-        _investmentSortedAmount,
-        _investmentSortedAt
-    ) { expenses, investAmount, investSortedAt ->
-        buildSummary(expenses, investAmount, investSortedAt)
+        _investmentSync
+    ) { expenses, investSync ->
+        buildSummary(expenses, investSync.amount, investSync.sortedAt)
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        sharingStarted,
         MonthlySummary(0.0, 0, emptyList(), emptyList())
     )
 
@@ -243,7 +323,7 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
         _pastMonthsRevision
     ) { allExpenses, selected, _ ->
         computePastMonths(allExpenses, selected)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, sharingStarted, emptyList())
 
     // ── All-Time Milestones (Total Invested & Total Sadaqah, starting Nov 2026) ──
     private fun isMilestoneMonthIncluded(year: Int, month: Int): Boolean {
@@ -296,14 +376,83 @@ class SummaryViewModel(private val repository: ExpenseRepository) : ViewModel() 
         _pastMonthsRevision
     ) { allExpenses, _ ->
         computeAllTimeMilestones(allExpenses)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AllTimeMilestones())
+    }.stateIn(viewModelScope, sharingStarted, AllTimeMilestones())
+
+    // ── 7-Day Spending Rhythm ───────────────────────────────────────────────
+    internal fun computeLast7DaysSpending(
+        allExpenses: List<Expense>,
+        today: SelectedDay = SelectedDay.today()
+    ): List<DailySpendBar> {
+        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+        val fullFmt = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
+        val totalsByDay = allExpenses
+            .filter { isActualSpend(it) }
+            .groupBy { expense ->
+                val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
+                Triple(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+            }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+
+        val days = mutableListOf<SelectedDay>()
+        var cursor = today
+        repeat(7) {
+            days.add(cursor)
+            cursor = cursor.previousDay()
+        }
+        days.reverse()
+
+        return days.map { day ->
+            val cal = day.toCalendar()
+            val key = Triple(day.year, day.month, day.dayOfMonth)
+            DailySpendBar(
+                dayLabel = dayFmt.format(cal.time),
+                fullDateLabel = fullFmt.format(cal.time),
+                amount = totalsByDay[key] ?: 0.0,
+                isToday = day == today
+            )
+        }
+    }
+
+    val last7DaysSpending: StateFlow<List<DailySpendBar>> = repository.getAllExpensesFlow()
+        .map { allExpenses -> computeLast7DaysSpending(allExpenses) }
+        .stateIn(viewModelScope, sharingStarted, emptyList())
+
+    // ── Monthly Wrap-Up Reflection (shown only on the last day of the month) ─
+    val monthlyWrapUp: StateFlow<String?> = combine(
+        monthlySummary,
+        pastMonths,
+        _selectedMonth,
+        _investmentSync
+    ) { summary, past, selected, investSync ->
+        if (!isLastDayOfSelectedMonth(selected.year, selected.month)) return@combine null
+        val monthShortFmt = SimpleDateFormat("MMMM", Locale.getDefault())
+        val selCal = Calendar.getInstance().apply { set(selected.year, selected.month, 1) }
+        val prevCal = Calendar.getInstance().apply {
+            set(selected.year, selected.month, 1)
+            add(Calendar.MONTH, -1)
+        }
+        val prevYear = prevCal.get(Calendar.YEAR)
+        val prevMonth = prevCal.get(Calendar.MONTH)
+        val prevAggregate = past.firstOrNull { it.year == prevYear && it.monthInt == prevMonth }
+        val sadaqahCount = summary.transactions.count {
+            it.bucket != "Investment" && CategoryHelper.isSadaqahExpense(it)
+        }
+        buildMonthlyWrapUp(
+            monthName = monthShortFmt.format(selCal.time),
+            currentTotal = summary.totalAmount,
+            previousMonthName = prevAggregate?.let { monthShortFmt.format(prevCal.time) },
+            previousMonthTotal = prevAggregate?.totalAmount,
+            investmentSortedAmount = investSync.amount,
+            sadaqahCount = sadaqahCount
+        )
+    }.stateIn(viewModelScope, sharingStarted, null)
 }
 
 class SummaryViewModelFactory(private val repository: ExpenseRepository) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(SummaryViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return SummaryViewModel(repository) as T
+            return SummaryViewModel(repository, SharingStarted.Eagerly) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

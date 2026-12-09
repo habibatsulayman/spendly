@@ -1,8 +1,16 @@
 package com.example.daily_expenses.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.*
@@ -27,8 +36,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -39,10 +51,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.ui.theme.SpendlyThemeExtras
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun WantsAndNeedsScreen(
@@ -59,6 +74,23 @@ fun WantsAndNeedsScreen(
     val dailyWantsSpent by viewModel.dailyWantsSpent.collectAsState()
     val prevUnsorted by viewModel.previousMonthUnsortedItems.collectAsState()
     val recurringNeedTitles by viewModel.recurringNeedTitles.collectAsState()
+    val haptic = LocalHapticFeedback.current
+
+    var celebrationMessage by remember { mutableStateOf<String?>(null) }
+    var celebrationTriggerId by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(celebrationTriggerId) {
+        if (celebrationTriggerId > 0) {
+            delay(2800L)
+            celebrationMessage = null
+        }
+    }
+
+    fun triggerCelebration(message: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        celebrationMessage = message
+        celebrationTriggerId += 1
+    }
 
     val isEmptyState = !budgetPlan.hasBudget &&
         needsItems.isEmpty() &&
@@ -66,11 +98,12 @@ fun WantsAndNeedsScreen(
         dailyNeedsSpent == 0.0 &&
         dailyWantsSpent == 0.0
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
         // ── Top Bar: "Wants & Needs" ────────────────────────────────────────
         Row(
             modifier = Modifier
@@ -246,7 +279,15 @@ fun WantsAndNeedsScreen(
                         items = needsItems,
                         recurringTitles = recurringNeedTitles,
                         addLabel = "+ Add a need",
-                        onToggleItem = { viewModel.toggleExpenseSorted(it) },
+                        onToggleItem = { toggled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val becomingSorted = !toggled.isSorted
+                            val remainingUnsorted = needsItems.count { !it.isSorted && it.id != toggled.id }
+                            viewModel.toggleExpenseSorted(toggled)
+                            if (becomingSorted && needsItems.isNotEmpty() && remainingUnsorted == 0) {
+                                triggerCelebration("Alhamdulillah — all ${selectedMonth.shortMonthName} Needs are sorted!")
+                            }
+                        },
                         onEditItem = { viewModel.setEditingExpense(it) },
                         onDeleteItem = { viewModel.deleteExpense(it) },
                         onAddClick = onAddNeed
@@ -273,7 +314,10 @@ fun WantsAndNeedsScreen(
                         warningMessage = wantsWarning,
                         items = wantsItems,
                         addLabel = "+ Add a want",
-                        onToggleItem = { viewModel.toggleExpenseSorted(it) },
+                        onToggleItem = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.toggleExpenseSorted(it)
+                        },
                         onEditItem = { viewModel.setEditingExpense(it) },
                         onDeleteItem = { viewModel.deleteExpense(it) },
                         onAddClick = onAddWant
@@ -286,8 +330,108 @@ fun WantsAndNeedsScreen(
                         amount = budgetPlan.investmentBudget,
                         ratio = budgetPlan.investmentRatio,
                         isSorted = budgetPlan.investmentSorted,
-                        onToggle = { viewModel.toggleInvestmentSorted() },
+                        onToggle = {
+                            val becomingSorted = !budgetPlan.investmentSorted
+                            viewModel.toggleInvestmentSorted()
+                            if (becomingSorted) {
+                                triggerCelebration("MashaAllah — ${selectedMonth.shortMonthName} Investment sorted!")
+                            } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
                         onEditBudget = onOpenBudgetAndIncome
+                    )
+                }
+            }
+        }
+        }
+
+        // ── Quiet Milestone Celebration Overlay ─────────────────────────────
+        QuietCelebrationOverlay(
+            message = celebrationMessage,
+            triggerId = celebrationTriggerId,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp, start = 20.dp, end = 20.dp)
+        )
+    }
+}
+
+@Composable
+private fun QuietCelebrationOverlay(
+    message: String?,
+    triggerId: Int,
+    modifier: Modifier = Modifier
+) {
+    val burstProgress = remember { Animatable(0f) }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val accentSoft = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+
+    LaunchedEffect(triggerId) {
+        if (triggerId > 0) {
+            burstProgress.snapTo(0f)
+            burstProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (message != null && burstProgress.value < 0.99f) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+            ) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val t = burstProgress.value
+                val alpha = (1f - t).coerceIn(0f, 1f)
+                val count = 14
+                for (i in 0 until count) {
+                    val angle = (2.0 * Math.PI * i / count)
+                    val radiusX = (42.dp.toPx() + (i % 3) * 18.dp.toPx()) * t
+                    val radiusY = (20.dp.toPx() + (i % 2) * 14.dp.toPx()) * t
+                    val px = cx + (cos(angle) * radiusX).toFloat()
+                    val py = cy + (sin(angle) * radiusY).toFloat()
+                    val dotRadius = (3.5.dp.toPx() * (1f - t * 0.45f))
+                    drawCircle(
+                        color = if (i % 2 == 0) primaryColor.copy(alpha = alpha) else accentSoft.copy(alpha = alpha),
+                        radius = dotRadius,
+                        center = Offset(px, py)
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = message != null,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(240)) { -it / 2 },
+            exit = fadeOut(tween(260)) + slideOutVertically(tween(240)) { -it / 2 }
+        ) {
+            Surface(
+                shape = RoundedCornerShape(100.dp),
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = message.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                 }
             }
