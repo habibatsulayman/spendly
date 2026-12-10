@@ -2,6 +2,9 @@ package com.example.daily_expenses.ui.home
 
 import android.content.Context
 import androidx.lifecycle.*
+import com.example.daily_expenses.data.backup.SpendlyBackupData
+import com.example.daily_expenses.data.backup.decodeBackupJson
+import com.example.daily_expenses.data.backup.encodeBackupJson
 import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.model.CategoryHelper
 import com.example.daily_expenses.data.repository.ExpenseRepository
@@ -20,13 +23,29 @@ data class MonthlyBudgetPlan(
     val investmentRatio: Int = 30,
     val wantsRatio: Int = 20,
     val investmentSorted: Boolean = false,
-    val investmentSortedAt: Long = 0L
+    val investmentSortedAt: Long = 0L,
+    val efSharePct: Int = 40,
+    val mutualFundsSharePct: Int = 35,
+    val savingsSharePct: Int = 25,
+    val efSorted: Boolean = false,
+    val efSortedAt: Long = 0L,
+    val mutualFundsSorted: Boolean = false,
+    val mutualFundsSortedAt: Long = 0L
 ) {
     val totalAllocated: Double
         get() = needsBudget + wantsBudget + investmentBudget
 
     val hasBudget: Boolean
         get() = totalAllocated > 0.0 || income > 0.0
+
+    val efBudget: Double
+        get() = investmentBudget * (efSharePct / 100.0)
+
+    val mutualFundsBudget: Double
+        get() = investmentBudget * (mutualFundsSharePct / 100.0)
+
+    val savingsBudget: Double
+        get() = investmentBudget * (savingsSharePct / 100.0)
 
     fun withLoggedIncome(loggedIncome: Double): MonthlyBudgetPlan {
         return if (loggedIncome > 0.0) {
@@ -39,11 +58,45 @@ data class MonthlyBudgetPlan(
                 investmentRatio = investmentRatio,
                 wantsRatio = wantsRatio,
                 investmentSorted = investmentSorted,
-                investmentSortedAt = investmentSortedAt
+                investmentSortedAt = investmentSortedAt,
+                efSharePct = efSharePct,
+                mutualFundsSharePct = mutualFundsSharePct,
+                savingsSharePct = savingsSharePct,
+                efSorted = efSorted,
+                efSortedAt = efSortedAt,
+                mutualFundsSorted = mutualFundsSorted,
+                mutualFundsSortedAt = mutualFundsSortedAt
             )
         } else {
             this
         }
+    }
+}
+
+data class SavingsGoal(
+    val id: String,
+    val name: String,
+    val targetAmount: Double
+)
+
+internal fun encodeSavingsGoals(goals: List<SavingsGoal>): String {
+    return goals.joinToString(separator = "\u001E") { g ->
+        val safeId = g.id.replace("\u001E", "").replace("\u001F", "")
+        val safeName = g.name.replace("\u001E", " ").replace("\u001F", " ").trim()
+        "$safeId\u001F$safeName\u001F${g.targetAmount}"
+    }
+}
+
+internal fun decodeSavingsGoals(raw: String?): List<SavingsGoal> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.split("\u001E").mapNotNull { record ->
+        val parts = record.split("\u001F")
+        if (parts.size < 3) return@mapNotNull null
+        val id = parts[0].trim()
+        val name = parts[1].trim()
+        val target = parts[2].toDoubleOrNull() ?: return@mapNotNull null
+        if (id.isBlank() || name.isBlank() || target <= 0.0) return@mapNotNull null
+        SavingsGoal(id = id, name = name, targetAmount = target)
     }
 }
 
@@ -447,6 +500,52 @@ class HomeViewModel(
         .map { list -> list.map { it.title.trim().lowercase() }.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, _recurringNeeds.value.map { it.title.trim().lowercase() }.toSet())
 
+    // ─── Privacy Mode (Hide ₦ balances) ────────────────────────────────────
+    private val _privacyMode = MutableStateFlow(prefs.getBoolean("privacy_mode", false))
+    val privacyMode: StateFlow<Boolean> = _privacyMode
+
+    fun togglePrivacyMode() {
+        setPrivacyMode(!_privacyMode.value)
+    }
+
+    fun setPrivacyMode(enabled: Boolean) {
+        _privacyMode.value = enabled
+        prefs.edit().putBoolean("privacy_mode", enabled).apply()
+    }
+
+    // ─── Emergency Fund & Savings Goals ─────────────────────────────────────
+    private val _efGoalTarget = MutableStateFlow(prefs.getFloat("ef_goal_target", 0f).toDouble())
+    val efGoalTarget: StateFlow<Double> = _efGoalTarget
+
+    private val _efStartingBalance = MutableStateFlow(prefs.getFloat("ef_starting_balance", 0f).toDouble())
+    val efStartingBalance: StateFlow<Double> = _efStartingBalance
+
+    private val _savingsGoals = MutableStateFlow(decodeSavingsGoals(prefs.getString("savings_goals_v1", null)))
+    val savingsGoals: StateFlow<List<SavingsGoal>> = _savingsGoals
+
+    val savingsProgressByGoal: StateFlow<Map<String, Double>> = repository.getAllExpenses()
+        .map { all ->
+            all.filter { it.bucket == "Savings" && it.isSorted }
+                .groupBy { it.category.trim().lowercase() }
+                .mapValues { (_, list) -> list.sumOf { it.amount } }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val totalEfSaved: StateFlow<Double> = combine(
+        repository.getAllExpenses(),
+        _efStartingBalance,
+        _budgetVersion
+    ) { allExpenses, starting, _ ->
+        val efFromItems = allExpenses
+            .filter {
+                (it.bucket == "Investment" || it.bucket == "Savings") &&
+                    it.isSorted &&
+                    it.category.trim().equals("Emergency Fund", ignoreCase = true)
+            }
+            .sumOf { it.amount }
+        starting + efFromItems
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, _efStartingBalance.value)
+
     // ─── Gentle Daily Log Reminder State ────────────────────────────────────
     private val _reminderEnabled = MutableStateFlow(
         prefs.getBoolean(DailyReminderScheduler.PREF_ENABLED, false)
@@ -530,6 +629,23 @@ class HomeViewModel(
                         )
                     } else if (expense.bucket == "Wants") {
                         repository.addExpense(expense.copy(bucket = "Needs"))
+                    }
+                } else if (expense.bucket != "Income" && CategoryHelper.isTransferExpense(expense)) {
+                    if (expense.bucket == "Expense" && expense.category != "Transfers") {
+                        val updatedDesc = if (expense.description.isBlank() &&
+                            expense.category != "Other" &&
+                            !expense.category.equals("Transfers", ignoreCase = true)
+                        ) {
+                            expense.category
+                        } else {
+                            expense.description
+                        }
+                        repository.addExpense(
+                            expense.copy(
+                                category = "Transfers",
+                                description = updatedDesc
+                            )
+                        )
                     }
                 }
             }
@@ -759,6 +875,14 @@ class HomeViewModel(
         .map { list -> list.filter { it.bucket == "Wants" }.sortedBy { it.id } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val savingsItems: StateFlow<List<Expense>> = selectedMonthItems
+        .map { list -> list.filter { it.bucket == "Savings" }.sortedBy { it.id } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val investSaveItems: StateFlow<List<Expense>> = selectedMonthItems
+        .map { list -> list.filter { it.bucket == "Investment" || it.bucket == "Savings" }.sortedBy { it.id } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     // Daily expenses ("Expense") mapped to Needs (Food, Transport, Data, Sadaqah) or Wants (Other)
     val dailyNeedsSpent: StateFlow<Double> = selectedMonthItems
         .map { list ->
@@ -827,6 +951,18 @@ class HomeViewModel(
         } else {
             prefs.getLong("${p}invest_sorted_at", 0L)
         }
+
+        val defaultEf = prefs.getInt("default_share_ef", 40)
+        val defaultMf = prefs.getInt("default_share_mf", 35)
+        val defaultSav = prefs.getInt("default_share_savings", 25)
+        val efSharePct = prefs.getInt("${p}share_ef", defaultEf)
+        val mfSharePct = prefs.getInt("${p}share_mf", defaultMf)
+        val savingsSharePct = prefs.getInt("${p}share_savings", defaultSav)
+        val efSorted = prefs.getBoolean("${p}ef_sorted", false)
+        val efSortedAt = prefs.getLong("${p}ef_sorted_at", 0L)
+        val mfSorted = prefs.getBoolean("${p}mf_sorted", false)
+        val mfSortedAt = prefs.getLong("${p}mf_sorted_at", 0L)
+
         return MonthlyBudgetPlan(
             income = income,
             needsBudget = needs,
@@ -836,24 +972,42 @@ class HomeViewModel(
             investmentRatio = investRatio,
             wantsRatio = wantsRatio,
             investmentSorted = investSorted,
-            investmentSortedAt = investSortedAt
+            investmentSortedAt = investSortedAt,
+            efSharePct = efSharePct,
+            mutualFundsSharePct = mfSharePct,
+            savingsSharePct = savingsSharePct,
+            efSorted = efSorted,
+            efSortedAt = efSortedAt,
+            mutualFundsSorted = mfSorted,
+            mutualFundsSortedAt = mfSortedAt
         )
     }
 
-    fun getSortedInvestmentForMonth(year: Int, month: Int, loggedIncome: Double): Double {
+    fun getSortedInvestmentEntriesForMonth(year: Int, month: Int, loggedIncome: Double): List<Pair<String, Pair<Double, Long>>> {
         val plan = loadBudgetPlanFor(MonthYear(year, month)).withLoggedIncome(loggedIncome)
-        return if (plan.investmentSorted) plan.investmentBudget else 0.0
+        if (plan.investmentBudget <= 0.0) return emptyList()
+
+        // Backwards compatibility for months using the legacy single Investment checkbox (e.g. Oct & Nov 2026)
+        return if (plan.investmentSorted) {
+            listOf("Investment" to (plan.investmentBudget to plan.investmentSortedAt))
+        } else {
+            emptyList()
+        }
+    }
+
+    fun getSortedInvestmentForMonth(year: Int, month: Int, loggedIncome: Double): Double {
+        return getSortedInvestmentEntriesForMonth(year, month, loggedIncome).sumOf { it.second.first }
     }
 
     fun getSortedInvestmentMonths(): List<Pair<Int, Int>> {
-        val regex = Regex("^budget_(\\d{4})_(\\d{1,2})_invest_sorted$")
+        val regex = Regex("^budget_(\\d{4})_(\\d{1,2})_(invest_sorted|ef_sorted|mf_sorted)$")
         return prefs.all.entries.mapNotNull { (key, value) ->
             if (value != true) return@mapNotNull null
             val match = regex.matchEntire(key) ?: return@mapNotNull null
             val year = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
             val month = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
             year to month
-        }
+        }.distinct()
     }
 
     private fun refreshBudgetPlan() {
@@ -871,8 +1025,7 @@ class HomeViewModel(
     ) {
         val m = _selectedMonth.value
         val p = keyPrefix(m)
-        val currentSorted = _storedBudgetPlan.value.investmentSorted
-        val currentSortedAt = _storedBudgetPlan.value.investmentSortedAt
+        val cur = _storedBudgetPlan.value
         prefs.edit()
             .putFloat("${p}income", income.toFloat())
             .putFloat("${p}needs", needs.toFloat())
@@ -885,16 +1038,117 @@ class HomeViewModel(
             .putInt("default_ratio_invest", investmentRatio)
             .putInt("default_ratio_wants", wantsRatio)
             .apply()
-        _storedBudgetPlan.value = MonthlyBudgetPlan(
+        _storedBudgetPlan.value = cur.copy(
             income = income,
             needsBudget = needs,
             wantsBudget = wants,
             investmentBudget = investment,
             needsRatio = needsRatio,
             investmentRatio = investmentRatio,
-            wantsRatio = wantsRatio,
-            investmentSorted = currentSorted,
-            investmentSortedAt = currentSortedAt
+            wantsRatio = wantsRatio
+        )
+        _budgetVersion.value += 1
+    }
+
+    fun saveInvestAndSaveSplit(efPct: Int, mfPct: Int, savingsPct: Int) {
+        val m = _selectedMonth.value
+        val p = keyPrefix(m)
+        prefs.edit()
+            .putInt("${p}share_ef", efPct)
+            .putInt("${p}share_mf", mfPct)
+            .putInt("${p}share_savings", savingsPct)
+            .putInt("default_share_ef", efPct)
+            .putInt("default_share_mf", mfPct)
+            .putInt("default_share_savings", savingsPct)
+            .apply()
+        _storedBudgetPlan.value = _storedBudgetPlan.value.copy(
+            efSharePct = efPct,
+            mutualFundsSharePct = mfPct,
+            savingsSharePct = savingsPct
+        )
+        _budgetVersion.value += 1
+    }
+
+    fun setEfGoalSettings(targetAmount: Double, startingBalance: Double) {
+        _efGoalTarget.value = targetAmount.coerceAtLeast(0.0)
+        _efStartingBalance.value = startingBalance.coerceAtLeast(0.0)
+        prefs.edit()
+            .putFloat("ef_goal_target", targetAmount.coerceAtLeast(0.0).toFloat())
+            .putFloat("ef_starting_balance", startingBalance.coerceAtLeast(0.0).toFloat())
+            .apply()
+        _budgetVersion.value += 1
+    }
+
+    fun addSavingsGoal(name: String, targetAmount: Double) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank() || targetAmount <= 0.0) return
+        val updated = _savingsGoals.value.filterNot { it.name.equals(cleanName, ignoreCase = true) } +
+            SavingsGoal(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                targetAmount = targetAmount
+            )
+        _savingsGoals.value = updated
+        prefs.edit().putString("savings_goals_v1", encodeSavingsGoals(updated)).apply()
+    }
+
+    fun deleteSavingsGoal(goalId: String) {
+        val updated = _savingsGoals.value.filterNot { it.id == goalId }
+        _savingsGoals.value = updated
+        prefs.edit().putString("savings_goals_v1", encodeSavingsGoals(updated)).apply()
+    }
+
+    fun addSavingsContribution(goalName: String, amount: Double, note: String = "") {
+        if (goalName.isBlank() || amount <= 0.0) return
+        viewModelScope.launch {
+            val m = _selectedMonth.value
+            val nowCal = Calendar.getInstance()
+            val timestamp = if (nowCal.get(Calendar.YEAR) == m.year && nowCal.get(Calendar.MONTH) == m.month) {
+                System.currentTimeMillis()
+            } else {
+                Calendar.getInstance().apply { set(m.year, m.month, 1, 12, 0, 0) }.timeInMillis
+            }
+            repository.addExpense(
+                Expense(
+                    amount = amount,
+                    category = goalName.trim(),
+                    description = note.ifBlank { "Savings goal" },
+                    date = timestamp,
+                    bucket = "Savings",
+                    isSorted = false
+                )
+            )
+        }
+    }
+
+    fun toggleEfSorted() {
+        val m = _selectedMonth.value
+        val p = keyPrefix(m)
+        val next = !_storedBudgetPlan.value.efSorted
+        val sortedAt = if (next) System.currentTimeMillis() else 0L
+        prefs.edit()
+            .putBoolean("${p}ef_sorted", next)
+            .putLong("${p}ef_sorted_at", sortedAt)
+            .apply()
+        _storedBudgetPlan.value = _storedBudgetPlan.value.copy(
+            efSorted = next,
+            efSortedAt = sortedAt
+        )
+        _budgetVersion.value += 1
+    }
+
+    fun toggleMutualFundsSorted() {
+        val m = _selectedMonth.value
+        val p = keyPrefix(m)
+        val next = !_storedBudgetPlan.value.mutualFundsSorted
+        val sortedAt = if (next) System.currentTimeMillis() else 0L
+        prefs.edit()
+            .putBoolean("${p}mf_sorted", next)
+            .putLong("${p}mf_sorted_at", sortedAt)
+            .apply()
+        _storedBudgetPlan.value = _storedBudgetPlan.value.copy(
+            mutualFundsSorted = next,
+            mutualFundsSortedAt = sortedAt
         )
         _budgetVersion.value += 1
     }
@@ -914,6 +1168,69 @@ class HomeViewModel(
             investmentSortedAt = sortedAt
         )
         _budgetVersion.value += 1
+    }
+
+    suspend fun exportBackupJson(): String {
+        val allExpenses = repository.getAllExpenses().first()
+        val intPrefs = mutableMapOf<String, Int>()
+        val longPrefs = mutableMapOf<String, Long>()
+        val floatPrefs = mutableMapOf<String, Float>()
+        val booleanPrefs = mutableMapOf<String, Boolean>()
+        val stringPrefs = mutableMapOf<String, String>()
+
+        prefs.all.forEach { (k, v) ->
+            when (v) {
+                is Int -> intPrefs[k] = v
+                is Long -> longPrefs[k] = v
+                is Float -> floatPrefs[k] = v
+                is Boolean -> booleanPrefs[k] = v
+                is String -> stringPrefs[k] = v
+            }
+        }
+        return encodeBackupJson(
+            SpendlyBackupData(
+                expenses = allExpenses,
+                intPrefs = intPrefs,
+                longPrefs = longPrefs,
+                floatPrefs = floatPrefs,
+                booleanPrefs = booleanPrefs,
+                stringPrefs = stringPrefs
+            )
+        )
+    }
+
+    suspend fun restoreBackupJson(rawJson: String): Result<Int> = runCatching {
+        val backup = decodeBackupJson(rawJson)
+        val existing = repository.getAllExpenses().first()
+        existing.forEach { repository.deleteExpense(it) }
+        backup.expenses.forEach { repository.addExpense(it.copy(id = 0)) }
+
+        val editor = prefs.edit().clear()
+        backup.intPrefs.forEach { (k, v) -> editor.putInt(k, v) }
+        backup.longPrefs.forEach { (k, v) -> editor.putLong(k, v) }
+        backup.floatPrefs.forEach { (k, v) -> editor.putFloat(k, v) }
+        backup.booleanPrefs.forEach { (k, v) -> editor.putBoolean(k, v) }
+        backup.stringPrefs.forEach { (k, v) -> editor.putString(k, v) }
+        editor.apply()
+
+        // Reload in-memory state from restored prefs
+        _dailyBudget.value = prefs.getFloat("daily_budget", 5000f).toDouble()
+        _privacyMode.value = prefs.getBoolean("privacy_mode", false)
+        _efGoalTarget.value = prefs.getFloat("ef_goal_target", 0f).toDouble()
+        _efStartingBalance.value = prefs.getFloat("ef_starting_balance", 0f).toDouble()
+        _savingsGoals.value = decodeSavingsGoals(prefs.getString("savings_goals_v1", null))
+        _recurringNeeds.value = loadRecurringNeeds()
+        _reminderEnabled.value = prefs.getBoolean(DailyReminderScheduler.PREF_ENABLED, false)
+        _reminderHour.value = prefs.getInt(DailyReminderScheduler.PREF_HOUR, DailyReminderScheduler.DEFAULT_HOUR)
+        _reminderMinute.value = prefs.getInt(DailyReminderScheduler.PREF_MINUTE, DailyReminderScheduler.DEFAULT_MINUTE)
+        if (_reminderEnabled.value) {
+            DailyReminderScheduler.schedule(context, _reminderHour.value, _reminderMinute.value)
+        } else {
+            DailyReminderScheduler.cancel(context)
+        }
+        refreshBudgetPlan()
+        _budgetVersion.value += 1
+        backup.expenses.size
     }
 
     fun getPreviousMonthPlan(): MonthlyBudgetPlan {

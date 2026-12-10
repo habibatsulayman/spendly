@@ -1,5 +1,8 @@
 package com.example.daily_expenses
 
+import com.example.daily_expenses.data.backup.SpendlyBackupData
+import com.example.daily_expenses.data.backup.decodeBackupJson
+import com.example.daily_expenses.data.backup.encodeBackupJson
 import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.local.ExpenseDao
 import com.example.daily_expenses.data.model.CategoryHelper
@@ -10,16 +13,21 @@ import com.example.daily_expenses.ui.home.IslamicQuotesProvider
 import com.example.daily_expenses.ui.home.MonthYear
 import com.example.daily_expenses.ui.home.MonthlyBudgetPlan
 import com.example.daily_expenses.ui.home.RecurringNeedTemplate
+import com.example.daily_expenses.ui.home.SavingsGoal
 import com.example.daily_expenses.ui.home.SelectedDay
 import com.example.daily_expenses.ui.home.calculateWantsAndNeedsAllocation
 import com.example.daily_expenses.ui.home.computeLoggingStreak
 import com.example.daily_expenses.ui.home.computeQuickLogSuggestions
 import com.example.daily_expenses.ui.home.decodeRecurringNeeds
+import com.example.daily_expenses.ui.home.decodeSavingsGoals
 import com.example.daily_expenses.ui.home.encodeRecurringNeeds
+import com.example.daily_expenses.ui.home.encodeSavingsGoals
 import com.example.daily_expenses.ui.home.greetingForHour
 import com.example.daily_expenses.ui.home.isCurrentOrFutureMonth
 import com.example.daily_expenses.ui.summary.SummaryViewModel
+import com.example.daily_expenses.ui.summary.buildMonthlyTransactionsCsv
 import com.example.daily_expenses.ui.summary.buildMonthlyWrapUp
+import com.example.daily_expenses.ui.summary.computeSpendingPace
 import com.example.daily_expenses.ui.summary.isLastDayOfSelectedMonth
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -635,26 +643,28 @@ class SpendlyFeaturesTest {
         val personalCare = Expense(id = 9, amount = 4_000.0, category = "Personal Care", description = "Shampoo", date = nov2026, bucket = "Expense", isSorted = true)
         val crochetBag = Expense(id = 10, amount = 10_000.0, category = "Crochet bag", description = "Part payment", date = nov2026, bucket = "Wants", isSorted = true)
 
-        // "Globus" must NOT match Transport ("bus") or Data ("glo")
-        assertEquals("Other", summaryViewModel.categoryForTransaction(globusTransfer))
-        assertEquals("Other", summaryViewModel.categoryForTransaction(stecsTransfer))
+        // "Transfer to my Globus account" and "Transfer to Stecs" map to Transfers;
+        // "Nikkah gift" remains in Other
+        assertEquals("Transfers", summaryViewModel.categoryForTransaction(globusTransfer))
+        assertEquals("Transfers", summaryViewModel.categoryForTransaction(stecsTransfer))
         assertEquals("Other", summaryViewModel.categoryForTransaction(nikkahGift))
         // Explicit Transport must stay Transport even if destination mentions masjid or salon
         assertEquals("Transport", summaryViewModel.categoryForTransaction(transportToMasjid))
         assertEquals("Transport", summaryViewModel.categoryForTransaction(transportToSalon))
         assertEquals("Sadaqah", summaryViewModel.categoryForTransaction(sadaqahAteeq))
 
-        // With 8 distinct categories (Investment + 7 above), Sadaqah must remain its own category
-        // and Other must ONLY total the 3 actual Other items (100 + 500 + 5,000 = 5,600)
+        // Sadaqah must remain its own category, Transfers totals 600, and Other totals 5,000
         val summary = summaryViewModel.buildSummary(
             expenses = listOf(globusTransfer, stecsTransfer, nikkahGift, transportToMasjid, transportToSalon, sadaqahAteeq, food, data, personalCare, crochetBag),
             investmentSortedAmount = 40_500.0
         )
         val otherCategory = summary.categoryTotals.first { it.category == "Other" }
+        val transfersCategory = summary.categoryTotals.first { it.category == "Transfers" }
         val sadaqahCategory = summary.categoryTotals.first { it.category == "Sadaqah" }
         val transportCategory = summary.categoryTotals.first { it.category == "Transport" }
 
-        assertEquals(5_600.0, otherCategory.amount, 0.001)
+        assertEquals(5_000.0, otherCategory.amount, 0.001)
+        assertEquals(600.0, transfersCategory.amount, 0.001)
         assertEquals(100.0, sadaqahCategory.amount, 0.001)
         assertEquals(2_500.0, transportCategory.amount, 0.001)
     }
@@ -711,21 +721,43 @@ class SpendlyFeaturesTest {
     }
 
     @Test
-    fun `computeLast7DaysSpending and buildMonthlyWrapUp produce accurate summaries`() {
-        val today = SelectedDay(2026, Calendar.DECEMBER, 9)
-        val summaryViewModel = SummaryViewModel(repository)
+    fun `computeSpendingPace and buildMonthlyWrapUp produce accurate summaries`() {
+        val today = SelectedDay(2026, Calendar.DECEMBER, 10)
         val expenses = listOf(
-            Expense(amount = 2_000.0, category = "Food", description = "Lunch", date = today.toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
-            Expense(amount = 1_500.0, category = "Transport", description = "", date = today.previousDay().toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
-            Expense(amount = 130_000.0, category = "Salary", description = "", date = today.toCalendar().timeInMillis, bucket = "Income", isSorted = true)
+            // 30,000 spent over 10 days -> Avg 3,000/day, Pace 93,000 for 31-day December
+            // (Investment 42,000 should be excluded from daily spending pace)
+            Expense(amount = 20_000.0, category = "Food", description = "Groceries", date = today.toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
+            Expense(amount = 10_000.0, category = "Transport", description = "", date = today.previousDay().toCalendar().timeInMillis, bucket = "Expense", isSorted = true),
+            Expense(amount = 42_000.0, category = "Investment", description = "", date = today.toCalendar().timeInMillis, bucket = "Investment", isSorted = true)
         )
 
-        val bars = summaryViewModel.computeLast7DaysSpending(expenses, today)
-        assertEquals(7, bars.size)
-        assertTrue(bars.last().isToday)
-        assertEquals(2_000.0, bars.last().amount, 0.001)
-        assertEquals(1_500.0, bars[5].amount, 0.001)
-        assertEquals(0.0, bars[0].amount, 0.001)
+        val currentPace = computeSpendingPace(
+            transactions = expenses,
+            selectedYear = 2026,
+            selectedMonth = Calendar.DECEMBER,
+            today = today
+        )
+        assertEquals("Avg ₦3,000/day · Pace: ₦93,000 by month-end", currentPace)
+
+        // Past month shows average across full month days
+        val pastPace = computeSpendingPace(
+            transactions = listOf(Expense(amount = 60_000.0, category = "Food", description = "", date = 1L, bucket = "Expense", isSorted = true)),
+            selectedYear = 2026,
+            selectedMonth = Calendar.NOVEMBER,
+            today = today
+        )
+        assertEquals("Avg ₦2,000/day across 30 days", pastPace)
+
+        // Future month returns null
+        assertEquals(
+            null,
+            computeSpendingPace(
+                transactions = expenses,
+                selectedYear = 2027,
+                selectedMonth = Calendar.JANUARY,
+                today = today
+            )
+        )
 
         val wrapUpLess = buildMonthlyWrapUp(
             monthName = "December",
@@ -760,5 +792,123 @@ class SpendlyFeaturesTest {
         assertTrue(isLastDayOfSelectedMonth(2026, Calendar.FEBRUARY, SelectedDay(2026, Calendar.FEBRUARY, 28)))
         assertFalse(isLastDayOfSelectedMonth(2028, Calendar.FEBRUARY, SelectedDay(2028, Calendar.FEBRUARY, 28)))
         assertTrue(isLastDayOfSelectedMonth(2028, Calendar.FEBRUARY, SelectedDay(2028, Calendar.FEBRUARY, 29)))
+    }
+
+    @Test
+    fun `buildMonthlyTransactionsCsv formats transactions and escapes commas and quotes`() {
+        val summaryViewModel = SummaryViewModel(repository)
+        val dec2026 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 10, 9, 30, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val items = listOf(
+            Expense(id = 1, amount = 1500.0, category = "Food", description = "Bread, butter & \"tea\"", date = dec2026, bucket = "Expense", isSorted = true),
+            Expense(id = 2, amount = 42000.0, category = "Investment", description = "Set aside when pay lands", date = 0L, bucket = "Investment", isSorted = true)
+        )
+
+        val csv = buildMonthlyTransactionsCsv(items) { summaryViewModel.categoryForTransaction(it) }
+        val lines = csv.trim().lines()
+        assertEquals(3, lines.size)
+        assertEquals("Date,Time,Category,Type,Note,Amount (NGN)", lines[0])
+        assertTrue(lines[1].startsWith("2026-12-10,9:30 AM,Food,Daily,\"Bread, butter & \"\"tea\"\"\",1500"))
+        assertEquals(",,Investment,Monthly plan,Set aside when pay lands,42000", lines[2])
+    }
+
+    // ─── 16. Transfers Category & Wants Deduction ───────────────────────────
+
+    @Test
+    fun `Transfers category matches Globus and FB transfers and deducts from Wants`() {
+        assertTrue(CategoryHelper.predefinedCategories.contains("Transfers"))
+
+        val globus = Expense(amount = 5_000.0, category = "Other", description = "Transfer to my globus", bucket = "Expense")
+        val fb = Expense(amount = 2_000.0, category = "Other", description = "Transfer to FB", bucket = "Expense")
+        val directTransfer = Expense(amount = 1_000.0, category = "Transfers", description = "Stecs", bucket = "Expense")
+        val nikkahGift = Expense(amount = 5_000.0, category = "Other", description = "Nikkah gift", bucket = "Expense")
+
+        assertTrue(CategoryHelper.isTransferExpense(globus))
+        assertTrue(CategoryHelper.isTransferExpense(fb))
+        assertTrue(CategoryHelper.isTransferExpense(directTransfer))
+        assertFalse(CategoryHelper.isTransferExpense(nikkahGift))
+
+        // Deducted from Wants (not Needs)
+        assertFalse(CategoryHelper.isDailyNeedExpense(globus))
+        assertFalse(CategoryHelper.isDailyNeedExpense(fb))
+        assertFalse(CategoryHelper.isDailyNeedExpense(directTransfer))
+
+        val summaryViewModel = SummaryViewModel(repository)
+        assertEquals("Transfers", summaryViewModel.categoryForTransaction(globus))
+        assertEquals("Transfers", summaryViewModel.categoryForTransaction(fb))
+        assertEquals("Transfers", summaryViewModel.categoryForTransaction(directTransfer))
+    }
+
+    // ─── 17. EF + Mutual Funds + Savings Goals & Backup JSON Round-Trip ─────
+
+    @Test
+    fun `MonthlyBudgetPlan splits 30pct into EF, Mutual Funds and Savings Goals`() {
+        val plan = MonthlyBudgetPlan(
+            needsRatio = 50,
+            investmentRatio = 30,
+            wantsRatio = 20,
+            efSharePct = 40,
+            mutualFundsSharePct = 35,
+            savingsSharePct = 25
+        ).withLoggedIncome(200_000.0)
+
+        // 30% of 200,000 = 60,000 -> 40% EF (24,000), 35% Mutual Funds (21,000), 25% Savings (15,000)
+        assertEquals(60_000.0, plan.investmentBudget, 0.001)
+        assertEquals(24_000.0, plan.efBudget, 0.001)
+        assertEquals(21_000.0, plan.mutualFundsBudget, 0.001)
+        assertEquals(15_000.0, plan.savingsBudget, 0.001)
+
+        val goals = listOf(
+            SavingsGoal(id = "g1", name = "Crochet bag", targetAmount = 30_000.0),
+            SavingsGoal(id = "g2", name = "Perfume", targetAmount = 25_000.0)
+        )
+        assertEquals(goals, decodeSavingsGoals(encodeSavingsGoals(goals)))
+
+        val summaryViewModel = SummaryViewModel(repository)
+        val dec2026 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 10, 12, 0, 0) }.timeInMillis
+        val savingsContrib = Expense(id = 1, amount = 15_000.0, category = "Crochet bag", description = "Savings goal", date = dec2026, bucket = "Savings", isSorted = true)
+        val summary = summaryViewModel.buildSummaryWithEntries(
+            expenses = listOf(savingsContrib),
+            investEntries = listOf(
+                Triple("Emergency Fund", 24_000.0, dec2026),
+                Triple("Mutual Funds", 21_000.0, dec2026)
+            )
+        )
+        assertEquals(60_000.0, summary.totalAmount, 0.001)
+        assertEquals(3, summary.transactionCount)
+        assertTrue(summary.categoryTotals.any { it.category == "Emergency Fund" && it.amount == 24_000.0 })
+        assertTrue(summary.categoryTotals.any { it.category == "Mutual Funds" && it.amount == 21_000.0 })
+        assertTrue(summary.categoryTotals.any { it.category == "Savings" && it.amount == 15_000.0 })
+    }
+
+    @Test
+    fun `encodeBackupJson and decodeBackupJson round-trip expenses and preferences`() {
+        val original = SpendlyBackupData(
+            version = 1,
+            exportedAt = 1_796_900_000_000L,
+            expenses = listOf(
+                Expense(id = 5, amount = 3_500.0, category = "Food", description = "Jollof", date = 1_796_800_000_000L, bucket = "Expense", isSorted = true)
+            ),
+            intPrefs = mapOf("default_ratio_needs" to 50),
+            longPrefs = mapOf("budget_2026_11_ef_sorted_at" to 1_796_850_000_000L),
+            floatPrefs = mapOf("daily_budget" to 5000f),
+            booleanPrefs = mapOf("privacy_mode" to true),
+            stringPrefs = mapOf("savings_goals_v1" to "g1\u001FCrochet bag\u001F30000.0")
+        )
+
+        val json = encodeBackupJson(original)
+        val restored = decodeBackupJson(json)
+
+        assertEquals(1, restored.expenses.size)
+        assertEquals("Jollof", restored.expenses.first().description)
+        assertEquals(3_500.0, restored.expenses.first().amount, 0.001)
+        assertEquals(50, restored.intPrefs["default_ratio_needs"])
+        assertEquals(1_796_850_000_000L, restored.longPrefs["budget_2026_11_ef_sorted_at"])
+        assertEquals(5000f, restored.floatPrefs["daily_budget"])
+        assertEquals(true, restored.booleanPrefs["privacy_mode"])
+        assertEquals("g1\u001FCrochet bag\u001F30000.0", restored.stringPrefs["savings_goals_v1"])
     }
 }

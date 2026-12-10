@@ -39,12 +39,40 @@ data class AllTimeMilestones(
     val sadaqahCount: Int = 0
 )
 
-data class DailySpendBar(
-    val dayLabel: String,
-    val fullDateLabel: String,
-    val amount: Double,
-    val isToday: Boolean
-)
+internal fun computeSpendingPace(
+    transactions: List<Expense>,
+    selectedYear: Int,
+    selectedMonth: Int,
+    today: SelectedDay = SelectedDay.today()
+): String? {
+    // Exclude Investment set-asides so daily spending pace reflects actual day-to-day spending
+    val spendOnly = transactions
+        .filter { it.bucket != "Investment" }
+        .sumOf { it.amount }
+    if (spendOnly <= 0.0) return null
+
+    // Future month -> no pace yet
+    if (selectedYear > today.year || (selectedYear == today.year && selectedMonth > today.month)) {
+        return null
+    }
+
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.YEAR, selectedYear)
+        set(Calendar.MONTH, selectedMonth)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+
+    return if (selectedYear == today.year && selectedMonth == today.month) {
+        val daysElapsed = today.dayOfMonth.coerceAtLeast(1)
+        val avgPerDay = (spendOnly / daysElapsed).roundToInt().toDouble()
+        val projected = (avgPerDay * daysInMonth).roundToInt().toDouble()
+        "Avg ₦${formatAmount(avgPerDay)}/day · Pace: ₦${formatAmount(projected)} by month-end"
+    } else {
+        val avgPerDay = (spendOnly / daysInMonth).roundToInt().toDouble()
+        "Avg ₦${formatAmount(avgPerDay)}/day across $daysInMonth days"
+    }
+}
 
 internal fun isLastDayOfSelectedMonth(
     selectedYear: Int,
@@ -103,6 +131,55 @@ internal fun buildMonthlyWrapUp(
     return "$sentence — Alhamdulillah."
 }
 
+internal fun csvEscape(value: String): String {
+    val needsQuotes = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+    return if (needsQuotes) {
+        "\"${value.replace("\"", "\"\"")}\""
+    } else {
+        value
+    }
+}
+
+fun buildMonthlyTransactionsCsv(
+    transactions: List<Expense>,
+    categoryMapper: (Expense) -> String
+): String {
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
+    val sb = StringBuilder()
+    sb.appendLine("Date,Time,Category,Type,Note,Amount (NGN)")
+    transactions.forEach { item ->
+        val dateStr = if (item.date > 0L) dateFmt.format(Date(item.date)) else ""
+        val timeStr = if (item.date > 0L) timeFmt.format(Date(item.date)) else ""
+        val category = categoryMapper(item)
+        val type = when (item.bucket) {
+            "Expense" -> "Daily"
+            "Needs" -> "Need"
+            "Wants" -> "Want"
+            "Savings" -> "Savings"
+            "Investment" -> "Monthly plan"
+            else -> item.bucket
+        }
+        val note = item.description.trim()
+        val amount = if (item.amount % 1.0 == 0.0) {
+            item.amount.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.2f", item.amount)
+        }
+        sb.appendLine(
+            listOf(
+                csvEscape(dateStr),
+                csvEscape(timeStr),
+                csvEscape(category),
+                csvEscape(type),
+                csvEscape(note),
+                amount
+            ).joinToString(",")
+        )
+    }
+    return sb.toString()
+}
+
 class SummaryViewModel(
     private val repository: ExpenseRepository,
     sharingStarted: SharingStarted = SharingStarted.Lazily
@@ -120,12 +197,7 @@ class SummaryViewModel(
     )
     val selectedMonth: StateFlow<AvailableMonth> = _selectedMonth
 
-    private data class InvestmentSyncState(
-        val amount: Double = 0.0,
-        val sortedAt: Long = 0L
-    )
-
-    private val _investmentSync = MutableStateFlow(InvestmentSyncState())
+    private val _sortedInvestmentEntries = MutableStateFlow<List<Triple<String, Double, Long>>>(emptyList())
     private val _pastMonthsRevision = MutableStateFlow(0L)
     private var pastMonthInvestmentProvider: ((year: Int, month: Int, loggedIncome: Double) -> Double)? = null
     private var sortedInvestmentMonthsProvider: (() -> List<Pair<Int, Int>>)? = null
@@ -153,22 +225,26 @@ class SummaryViewModel(
         )
     }
 
-    fun setInvestmentSortedAmount(amount: Double, sortedAt: Long = 0L) {
-        val next = InvestmentSyncState(amount = amount, sortedAt = sortedAt)
-        if (_investmentSync.value != next) {
-            _investmentSync.value = next
+    fun setSortedInvestmentEntries(entries: List<Triple<String, Double, Long>>) {
+        if (_sortedInvestmentEntries.value != entries) {
+            _sortedInvestmentEntries.value = entries
         }
     }
 
-    // ── Summary for selected month (Daily expenses + sorted Needs, Wants & Investment) ──
+    fun setInvestmentSortedAmount(amount: Double, sortedAt: Long = 0L) {
+        val next = if (amount > 0.0) listOf(Triple("Investment", amount, sortedAt)) else emptyList()
+        setSortedInvestmentEntries(next)
+    }
+
+    // ── Summary for selected month (Daily expenses + sorted Needs, Wants & Invest/Save) ──
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val monthlySummary: StateFlow<MonthlySummary> = combine(
         _selectedMonth.flatMapLatest { selected ->
             repository.getExpensesForMonth(selected.year, selected.month)
         },
-        _investmentSync
-    ) { expenses, investSync ->
-        buildSummary(expenses, investSync.amount, investSync.sortedAt)
+        _sortedInvestmentEntries
+    ) { expenses, investEntries ->
+        buildSummaryWithEntries(expenses, investEntries)
     }.stateIn(
         viewModelScope,
         sharingStarted,
@@ -196,12 +272,15 @@ class SummaryViewModel(
     fun categoryForTransaction(expense: Expense): String = mapToStandardCategory(expense)
 
     internal fun mapToStandardCategory(expense: Expense): String {
-        if (expense.bucket == "Investment" || expense.category.equals("Investment", ignoreCase = true)) {
-            return "Investment"
+        if (expense.bucket == "Investment") {
+            return expense.category.ifBlank { "Investment" }
+        }
+        if (expense.bucket == "Savings") {
+            return "Savings"
         }
 
         // For daily expenses ("Expense"), always respect the user's explicit category choice
-        // (only reclassifying legacy "Other" items that match Sadaqah or Personal Care).
+        // (only reclassifying legacy "Other" items that match Sadaqah, Personal Care, or Transfers).
         if (expense.bucket == "Expense") {
             return when {
                 expense.category.equals("Food", ignoreCase = true) -> "Food"
@@ -209,8 +288,10 @@ class SummaryViewModel(
                 expense.category.equals("Data", ignoreCase = true) -> "Data"
                 expense.category.equals("Personal Care", ignoreCase = true) -> "Personal Care"
                 expense.category.equals("Sadaqah", ignoreCase = true) -> "Sadaqah"
+                expense.category.equals("Transfers", ignoreCase = true) -> "Transfers"
                 CategoryHelper.isSadaqahExpense(expense) -> "Sadaqah"
                 CategoryHelper.isPersonalCareExpense(expense) -> "Personal Care"
+                CategoryHelper.isTransferExpense(expense) -> "Transfers"
                 expense.category.equals("Other", ignoreCase = true) -> "Other"
                 else -> expense.category.ifBlank { "Other" }
             }
@@ -222,6 +303,7 @@ class SummaryViewModel(
         return when {
             CategoryHelper.isSadaqahExpense(expense) -> "Sadaqah"
             CategoryHelper.isPersonalCareExpense(expense) -> "Personal Care"
+            CategoryHelper.isTransferExpense(expense) -> "Transfers"
             expense.category.equals("Food", ignoreCase = true) || foodKeywordRegex.containsMatchIn(text) -> "Food"
             expense.category.equals("Transport", ignoreCase = true) || transportKeywordRegex.containsMatchIn(text) -> "Transport"
             expense.category.equals("Data", ignoreCase = true) || dataKeywordRegex.containsMatchIn(text) -> "Data"
@@ -235,27 +317,38 @@ class SummaryViewModel(
         investmentSortedAmount: Double = 0.0,
         investmentSortedAt: Long = 0L
     ): MonthlySummary {
+        val entries = if (investmentSortedAmount > 0.0) {
+            listOf(Triple("Investment", investmentSortedAmount, investmentSortedAt))
+        } else {
+            emptyList()
+        }
+        return buildSummaryWithEntries(expenses, entries)
+    }
+
+    internal fun buildSummaryWithEntries(
+        expenses: List<Expense>,
+        investEntries: List<Triple<String, Double, Long>> = emptyList()
+    ): MonthlySummary {
         val nonIncomeExpenses = expenses.filter { it.bucket != "Income" }
         val baseCounted = nonIncomeExpenses.filter { isActualSpend(it) }
 
-        val countedExpenses = if (investmentSortedAmount > 0.0) {
-            val investExpense = Expense(
-                id = -1L,
-                amount = investmentSortedAmount,
-                category = "Investment",
-                description = "Set aside when pay lands",
-                date = investmentSortedAt,
-                bucket = "Investment",
-                isSorted = true
-            )
-            if (investmentSortedAt > 0L) {
-                (listOf(investExpense) + baseCounted).sortedByDescending { it.date }
-            } else {
-                listOf(investExpense) + baseCounted.sortedByDescending { it.date }
+        val syntheticInvest = investEntries
+            .filter { it.second > 0.0 }
+            .mapIndexed { idx, (label, amt, sortedAt) ->
+                Expense(
+                    id = -1L - idx,
+                    amount = amt,
+                    category = label,
+                    description = "Set aside when pay lands",
+                    date = sortedAt,
+                    bucket = "Investment",
+                    isSorted = true
+                )
             }
-        } else {
-            baseCounted.sortedByDescending { it.date }
-        }
+
+        val datedSynthetic = syntheticInvest.filter { it.date > 0L }
+        val timelessSynthetic = syntheticInvest.filter { it.date <= 0L }
+        val countedExpenses = timelessSynthetic + (datedSynthetic + baseCounted).sortedByDescending { it.date }
 
         val total = countedExpenses.sumOf { it.amount }
 
@@ -353,10 +446,14 @@ class SummaryViewModel(
         var totalInvested = 0.0
         var monthsInvested = 0
         allMonths.forEach { (year, month) ->
-            val loggedIncome = byMonth[year to month]
-                ?.filter { it.bucket == "Income" }
-                ?.sumOf { it.amount } ?: 0.0
-            val invested = investmentProvider?.invoke(year, month, loggedIncome) ?: 0.0
+            val monthItems = byMonth[year to month].orEmpty()
+            val loggedIncome = monthItems
+                .filter { it.bucket == "Income" }
+                .sumOf { it.amount }
+            val investSaveFromItems = monthItems
+                .filter { (it.bucket == "Investment" || it.bucket == "Savings") && it.isSorted }
+                .sumOf { it.amount }
+            val invested = (investmentProvider?.invoke(year, month, loggedIncome) ?: 0.0) + investSaveFromItems
             if (invested > 0.0) {
                 totalInvested += invested
                 monthsInvested += 1
@@ -378,52 +475,25 @@ class SummaryViewModel(
         computeAllTimeMilestones(allExpenses)
     }.stateIn(viewModelScope, sharingStarted, AllTimeMilestones())
 
-    // ── 7-Day Spending Rhythm ───────────────────────────────────────────────
-    internal fun computeLast7DaysSpending(
-        allExpenses: List<Expense>,
-        today: SelectedDay = SelectedDay.today()
-    ): List<DailySpendBar> {
-        val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
-        val fullFmt = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
-        val totalsByDay = allExpenses
-            .filter { isActualSpend(it) }
-            .groupBy { expense ->
-                val cal = Calendar.getInstance().apply { timeInMillis = expense.date }
-                Triple(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
-            }
-            .mapValues { (_, list) -> list.sumOf { it.amount } }
-
-        val days = mutableListOf<SelectedDay>()
-        var cursor = today
-        repeat(7) {
-            days.add(cursor)
-            cursor = cursor.previousDay()
-        }
-        days.reverse()
-
-        return days.map { day ->
-            val cal = day.toCalendar()
-            val key = Triple(day.year, day.month, day.dayOfMonth)
-            DailySpendBar(
-                dayLabel = dayFmt.format(cal.time),
-                fullDateLabel = fullFmt.format(cal.time),
-                amount = totalsByDay[key] ?: 0.0,
-                isToday = day == today
-            )
-        }
-    }
-
-    val last7DaysSpending: StateFlow<List<DailySpendBar>> = repository.getAllExpensesFlow()
-        .map { allExpenses -> computeLast7DaysSpending(allExpenses) }
-        .stateIn(viewModelScope, sharingStarted, emptyList())
+    // ── Spending Pace (Avg/day & Projected Month-End) ───────────────────────
+    val spendingPace: StateFlow<String?> = combine(
+        monthlySummary,
+        _selectedMonth
+    ) { summary, selected ->
+        computeSpendingPace(
+            transactions = summary.transactions,
+            selectedYear = selected.year,
+            selectedMonth = selected.month
+        )
+    }.stateIn(viewModelScope, sharingStarted, null)
 
     // ── Monthly Wrap-Up Reflection (shown only on the last day of the month) ─
     val monthlyWrapUp: StateFlow<String?> = combine(
         monthlySummary,
         pastMonths,
         _selectedMonth,
-        _investmentSync
-    ) { summary, past, selected, investSync ->
+        _sortedInvestmentEntries
+    ) { summary, past, selected, investEntries ->
         if (!isLastDayOfSelectedMonth(selected.year, selected.month)) return@combine null
         val monthShortFmt = SimpleDateFormat("MMMM", Locale.getDefault())
         val selCal = Calendar.getInstance().apply { set(selected.year, selected.month, 1) }
@@ -437,12 +507,14 @@ class SummaryViewModel(
         val sadaqahCount = summary.transactions.count {
             it.bucket != "Investment" && CategoryHelper.isSadaqahExpense(it)
         }
+        val totalInvested = investEntries.sumOf { it.second } +
+            summary.transactions.filter { it.bucket == "Investment" || it.bucket == "Savings" }.sumOf { it.amount }
         buildMonthlyWrapUp(
             monthName = monthShortFmt.format(selCal.time),
             currentTotal = summary.totalAmount,
             previousMonthName = prevAggregate?.let { monthShortFmt.format(prevCal.time) },
             previousMonthTotal = prevAggregate?.totalAmount,
-            investmentSortedAmount = investSync.amount,
+            investmentSortedAmount = totalInvested,
             sadaqahCount = sadaqahCount
         )
     }.stateIn(viewModelScope, sharingStarted, null)

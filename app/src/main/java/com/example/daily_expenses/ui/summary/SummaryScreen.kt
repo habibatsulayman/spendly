@@ -1,5 +1,8 @@
 package com.example.daily_expenses.ui.summary
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -20,6 +23,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VolunteerActivism
@@ -34,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,9 +49,11 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.daily_expenses.data.local.Expense
 import com.example.daily_expenses.data.model.MonthlyAggregate
 import com.example.daily_expenses.ui.home.HomeViewModel
+import com.example.daily_expenses.ui.home.LocalPrivacyMode
 import com.example.daily_expenses.ui.home.MonthlyBudgetPlan
 import com.example.daily_expenses.ui.home.calculateWantsAndNeedsAllocation
-import com.example.daily_expenses.ui.home.formatAmount
+import com.example.daily_expenses.ui.home.formatCurrency
+import com.example.daily_expenses.ui.home.maskCurrencyInText
 import com.example.daily_expenses.ui.theme.SpendlyThemeExtras
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,7 +69,7 @@ fun SummaryScreen(
     val summary by summaryViewModel.monthlySummary.collectAsState()
     val pastMonths by summaryViewModel.pastMonths.collectAsState()
     val milestones by summaryViewModel.allTimeMilestones.collectAsState()
-    val last7Days by summaryViewModel.last7DaysSpending.collectAsState()
+    val spendingPace by summaryViewModel.spendingPace.collectAsState()
     val monthlyWrapUp by summaryViewModel.monthlyWrapUp.collectAsState()
     val extras = SpendlyThemeExtras.colors
 
@@ -155,7 +162,7 @@ fun SummaryScreen(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "₦${formatAmount(summary.totalAmount)}",
+                            text = formatCurrency(summary.totalAmount),
                             style = MaterialTheme.typography.displayMedium.copy(
                                 fontSize = 38.sp,
                                 fontWeight = FontWeight.Bold
@@ -168,6 +175,14 @@ fun SummaryScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        spendingPace?.let { pace ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = maskCurrencyInText(pace),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -175,7 +190,7 @@ fun SummaryScreen(
             // ── 2. Monthly Wrap-Up Reflection Card ──────────────────────────
             monthlyWrapUp?.let { wrapUp ->
                 item {
-                    MonthlyWrapUpCard(text = wrapUp)
+                    MonthlyWrapUpCard(text = maskCurrencyInText(wrapUp))
                 }
             }
 
@@ -191,21 +206,14 @@ fun SummaryScreen(
                 )
             }
 
-            // ── 4. 7-Day Spending Rhythm Bar Chart ──────────────────────────
-            if (last7Days.any { it.amount > 0.0 }) {
-                item {
-                    Last7DaysRhythmCard(bars = last7Days)
-                }
-            }
-
-            // ── 5. All-Time Investment & Sadaqah Milestones ─────────────────
+            // ── 4. All-Time Investment & Sadaqah Milestones ─────────────────
             if (milestones.totalInvested > 0.0 || milestones.totalSadaqah > 0.0) {
                 item {
                     AllTimeMilestonesCard(milestones = milestones)
                 }
             }
 
-            // ── 6. Past months Section ──────────────────────────────────────
+            // ── 5. Past months Section ──────────────────────────────────────
             if (pastMonths.isNotEmpty()) {
                 item {
                     Spacer(modifier = Modifier.height(4.dp))
@@ -231,6 +239,7 @@ fun SummaryScreen(
     if (showTransactionsDialog) {
         MonthlyTransactionsScreenDialog(
             monthName = selectedMonth.shortMonthName,
+            monthLabel = selectedMonth.label,
             transactions = summary.transactions,
             initialCategory = initialCategoryFilter,
             categoryMapper = { summaryViewModel.categoryForTransaction(it) },
@@ -246,10 +255,19 @@ fun SummaryScreen(
                 }
             },
             onDeleteExpense = { expense ->
-                if (expense.bucket == "Investment") {
-                    homeViewModel.toggleInvestmentSorted()
-                } else {
-                    homeViewModel.deleteExpense(expense)
+                when {
+                    expense.bucket == "Investment" && expense.category == "Emergency Fund" -> {
+                        homeViewModel.toggleEfSorted()
+                    }
+                    expense.bucket == "Investment" && expense.category == "Mutual Funds" -> {
+                        homeViewModel.toggleMutualFundsSorted()
+                    }
+                    expense.bucket == "Investment" -> {
+                        homeViewModel.toggleInvestmentSorted()
+                    }
+                    else -> {
+                        homeViewModel.deleteExpense(expense)
+                    }
                 }
             }
         )
@@ -259,6 +277,7 @@ fun SummaryScreen(
 @Composable
 private fun MonthlyTransactionsScreenDialog(
     monthName: String,
+    monthLabel: String,
     transactions: List<Expense>,
     initialCategory: String? = null,
     categoryMapper: (Expense) -> String,
@@ -266,6 +285,7 @@ private fun MonthlyTransactionsScreenDialog(
     onEditExpense: (Expense) -> Unit,
     onDeleteExpense: (Expense) -> Unit
 ) {
+    val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()) }
     var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var searchQuery by remember { mutableStateOf("") }
@@ -298,6 +318,23 @@ private fun MonthlyTransactionsScreenDialog(
     }
     val isFiltered = selectedCategory != null || searchQuery.isNotBlank()
 
+    val createCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val csv = buildMonthlyTransactionsCsv(filteredTransactions, categoryMapper)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(csv.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Transactions downloaded", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Could not save file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -313,7 +350,7 @@ private fun MonthlyTransactionsScreenDialog(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            // ── Header: < November transactions ─────────────────────────────
+            // ── Header: < November transactions                  [Download] ─
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,8 +372,42 @@ private fun MonthlyTransactionsScreenDialog(
                 Text(
                     text = "$monthName transactions",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (filteredTransactions.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            val safeMonth = monthLabel.replace(" ", "_")
+                            val suffix = selectedCategory?.let { "_${it.replace(" ", "_")}" } ?: ""
+                            createCsvLauncher.launch("Spendly_${safeMonth}${suffix}.csv")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = "Download CSV",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "CSV",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -361,7 +432,7 @@ private fun MonthlyTransactionsScreenDialog(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "₦${formatAmount(displayedTotal)}",
+                        text = formatCurrency(displayedTotal),
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontSize = 34.sp,
                             fontWeight = FontWeight.Bold
@@ -599,7 +670,7 @@ private fun MonthlyTransactionsScreenDialog(
                                         Spacer(modifier = Modifier.width(14.dp))
 
                                         Text(
-                                            text = "₦${formatAmount(item.amount)}",
+                                            text = formatCurrency(item.amount),
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp),
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -768,7 +839,7 @@ private fun ByCategoryDonutCard(
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "₦${formatAmount(item.amount)}",
+                                    text = formatCurrency(item.amount),
                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -892,7 +963,7 @@ private fun AllTimeMilestonesCard(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "₦${formatAmount(milestones.totalInvested)}",
+                            text = formatCurrency(milestones.totalInvested),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
@@ -939,7 +1010,7 @@ private fun AllTimeMilestonesCard(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "₦${formatAmount(milestones.totalSadaqah)}",
+                            text = formatCurrency(milestones.totalSadaqah),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold
@@ -1012,120 +1083,6 @@ private fun MonthlyWrapUpCard(text: String) {
 }
 
 @Composable
-private fun Last7DaysRhythmCard(bars: List<DailySpendBar>) {
-    var selectedIndex by remember(bars) {
-        mutableIntStateOf(bars.indexOfLast { it.isToday }.coerceAtLeast(0))
-    }
-    val selectedBar = bars.getOrNull(selectedIndex)
-    val maxAmount = remember(bars) { bars.maxOfOrNull { it.amount }?.coerceAtLeast(1.0) ?: 1.0 }
-    val weekTotal = remember(bars) { bars.sumOf { it.amount } }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Last 7 days",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "₦${formatAmount(weekTotal)} total",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (selectedBar != null) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "₦${formatAmount(selectedBar.amount)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = if (selectedBar.isToday) "Today" else selectedBar.fullDateLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                bars.forEachIndexed { idx, bar ->
-                    val isSelected = idx == selectedIndex
-                    val heightFraction = if (bar.amount <= 0.0) {
-                        0.06f
-                    } else {
-                        (bar.amount / maxAmount).toFloat().coerceIn(0.12f, 1f)
-                    }
-                    val barColor = when {
-                        isSelected -> MaterialTheme.colorScheme.primary
-                        bar.amount > 0.0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        else -> MaterialTheme.colorScheme.outline
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { selectedIndex = idx }
-                            .padding(vertical = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Bottom
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .height(82.dp)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(22.dp)
-                                    .fillMaxHeight(heightFraction)
-                                    .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 7.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
-                                    .background(barColor)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = bar.dayLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun PastMonthCard(
     aggregate: MonthlyAggregate,
     previousAmount: Double?
@@ -1173,7 +1130,7 @@ private fun PastMonthCard(
             }
 
             Text(
-                text = "₦${formatAmount(aggregate.totalAmount)}",
+                text = formatCurrency(aggregate.totalAmount),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface

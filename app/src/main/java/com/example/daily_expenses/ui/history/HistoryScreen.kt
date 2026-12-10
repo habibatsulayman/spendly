@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.daily_expenses.data.model.MonthlyAggregate
+import com.example.daily_expenses.ui.home.formatCurrency
 import com.example.daily_expenses.ui.theme.*
 
 @Composable
@@ -176,7 +177,7 @@ fun HistoryMonthItem(aggregate: MonthlyAggregate, previousAmount: Double?) {
             }
 
             Text(
-                text = "₦${String.format("%,.2f", aggregate.totalAmount)}",
+                text = formatCurrency(aggregate.totalAmount),
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 18.sp),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface

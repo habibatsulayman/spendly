@@ -34,6 +34,7 @@ import com.example.daily_expenses.ui.home.HomeScreen
 import com.example.daily_expenses.ui.home.HomeViewModel
 import com.example.daily_expenses.ui.home.HomeViewModelFactory
 import com.example.daily_expenses.ui.home.IncomeScreen
+import com.example.daily_expenses.ui.home.LocalPrivacyMode
 import com.example.daily_expenses.ui.home.SelectedDay
 import com.example.daily_expenses.ui.home.WantsAndNeedsScreen
 import com.example.daily_expenses.ui.summary.SummaryScreen
@@ -82,15 +83,22 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
     val selectedMonth by homeViewModel.selectedMonth.collectAsState()
     val budgetPlan by homeViewModel.budgetPlan.collectAsState()
     val budgetVersion by homeViewModel.budgetVersion.collectAsState()
-    val investSorted = if (budgetPlan.investmentSorted) budgetPlan.investmentBudget else 0.0
+    val totalLoggedIncome by homeViewModel.totalLoggedIncome.collectAsState()
+    val privacyMode by homeViewModel.privacyMode.collectAsState()
+    val savingsGoals by homeViewModel.savingsGoals.collectAsState()
     var showAddSheet by remember { mutableStateOf(false) }
     var addSheetInitialBucket by remember { mutableStateOf("Expense") }
 
     // Keep SummaryViewModel continuously synced in the background so switching to Insights
     // renders up-to-date totals immediately with zero flicker.
-    LaunchedEffect(selectedMonth, investSorted, budgetPlan.investmentSortedAt, budgetVersion) {
+    LaunchedEffect(selectedMonth, budgetPlan, totalLoggedIncome, budgetVersion) {
         summaryViewModel.selectMonth(selectedMonth.year, selectedMonth.month)
-        summaryViewModel.setInvestmentSortedAmount(investSorted, budgetPlan.investmentSortedAt)
+        val entries = homeViewModel.getSortedInvestmentEntriesForMonth(
+            selectedMonth.year,
+            selectedMonth.month,
+            totalLoggedIncome
+        ).map { (label, pair) -> Triple(label, pair.first, pair.second) }
+        summaryViewModel.setSortedInvestmentEntries(entries)
         summaryViewModel.setPastMonthInvestmentProvider(
             revision = budgetVersion,
             sortedMonthsProvider = { homeViewModel.getSortedInvestmentMonths() }
@@ -122,6 +130,7 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
         }
     }
 
+    CompositionLocalProvider(LocalPrivacyMode provides privacyMode) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = {
@@ -239,6 +248,11 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                         addSheetInitialBucket = "Wants"
                         showAddSheet = true
                     },
+                    onAddInvestSave = {
+                        homeViewModel.setEditingExpense(null)
+                        addSheetInitialBucket = "Investment"
+                        showAddSheet = true
+                    },
                     onOpenBudgetAndIncome = {
                         navController.navigate("budget_income") {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -280,6 +294,7 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
             initialBucket = addSheetInitialBucket,
             initialDay = initialDayForSheet,
             initialIsRecurring = initialIsRecurring,
+            savingsGoals = savingsGoals,
             onDismiss = {
                 showAddSheet = false
                 homeViewModel.setEditingExpense(null)
@@ -302,7 +317,7 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                     )
                 } else {
                     when (bucket) {
-                        "Needs", "Wants" -> {
+                        "Needs", "Wants", "Investment", "Savings" -> {
                             homeViewModel.addPlannedItem(
                                 title = category,
                                 note = description,
@@ -332,5 +347,6 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                 showAddSheet = false
             }
         )
+    }
     }
 }

@@ -30,6 +30,7 @@ object CategoryHelper {
         "Data",
         "Personal Care",
         "Sadaqah",
+        "Transfers",
         "Other"
     )
 
@@ -44,6 +45,20 @@ object CategoryHelper {
         "\\b(personal\\s*care|toiletr\\w*|hair\\w*|shampoo\\w*|conditioner|soaps?|toothpaste|toothbrush|deodorant|roll[ -]?on|skincare|skin\\s*care|lotion|body\\s*wash|shower\\s*gel|moisturi[sz]er|sunscreen|cleanser|face\\s*wash|sanitary|pads?|tampons?|perfume|body\\s*spray|braids?|braiding|salon|hygiene|tissue|wipes|pomade|lip\\s*balm|vaseline|petroleum\\s*jelly)\\b",
         RegexOption.IGNORE_CASE
     )
+
+    private val transferRegex = Regex(
+        "\\b(transfers?|transfters?|globus|fb)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isTransferExpense(expense: Expense): Boolean {
+        if (expense.category.equals("Transfers", ignoreCase = true)) return true
+        if (expense.bucket == "Expense" && !expense.category.equals("Other", ignoreCase = true)) {
+            return false
+        }
+        val text = "${expense.category} ${expense.description}"
+        return transferRegex.containsMatchIn(text)
+    }
 
     fun isSadaqahExpense(expense: Expense): Boolean {
         if (expense.category.equals("Sadaqah", ignoreCase = true)) return true
@@ -89,6 +104,7 @@ object CategoryHelper {
             "Data", "Bills & Utilities" -> Icons.Default.Wifi
             "Personal Care" -> Icons.Default.Spa
             "Sadaqah" -> Icons.Default.VolunteerActivism
+            "Transfers" -> Icons.Default.SwapHoriz
             "Shopping" -> Icons.Default.ShoppingBag
             else -> Icons.Default.MoreHoriz
         }
@@ -102,6 +118,7 @@ object CategoryHelper {
             "Data", "Bills & Utilities" -> 2
             "Personal Care" -> 3
             "Sadaqah" -> 3
+            "Transfers" -> 2
             else -> 3
         }
         return palette[idx % palette.size]

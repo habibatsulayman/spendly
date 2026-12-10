@@ -153,7 +153,7 @@ fun IncomeScreen(
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = "₦${formatAmount(totalIncome)}",
+                                text = formatCurrency(totalIncome),
                                 style = MaterialTheme.typography.displayMedium.copy(
                                     fontSize = 36.sp,
                                     fontWeight = FontWeight.Bold
@@ -312,7 +312,7 @@ fun IncomeScreen(
                                             }
 
                                             Text(
-                                                text = "+₦${formatAmount(item.amount)}",
+                                                text = formatCurrency(item.amount, prefix = "+₦"),
                                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp),
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.primary
@@ -413,7 +413,7 @@ private fun IncomeSplitItem(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = "₦${formatAmount(amount)}",
+            text = formatCurrency(amount),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface

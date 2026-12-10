@@ -35,9 +35,10 @@ import java.util.*
 @Composable
 fun AddExpenseSheet(
     editingExpense: Expense?,
-    initialBucket: String = "Expense", // "Expense", "Income", "Needs", or "Wants"
+    initialBucket: String = "Expense", // "Expense", "Income", "Needs", "Wants", "Investment", or "Savings"
     initialDay: SelectedDay = SelectedDay.today(),
     initialIsRecurring: Boolean = false,
+    savingsGoals: List<SavingsGoal> = emptyList(),
     onDismiss: () -> Unit,
     onDelete: ((Expense) -> Unit)? = null,
     onSave: (amount: Double, category: String, description: String, bucket: String, dateMillis: Long, isRecurring: Boolean) -> Unit
@@ -45,10 +46,21 @@ fun AddExpenseSheet(
     var activeBucket by remember(editingExpense, initialBucket) {
         mutableStateOf(editingExpense?.bucket ?: initialBucket)
     }
-    val isPlannedItem = activeBucket == "Needs" || activeBucket == "Wants"
+    val isInvestSave = activeBucket == "Investment" || activeBucket == "Savings"
+    val isPlannedItem = activeBucket == "Needs" || activeBucket == "Wants" || isInvestSave
     val isIncome = activeBucket == "Income"
     var isRecurring by remember(editingExpense, initialIsRecurring) {
         mutableStateOf(initialIsRecurring)
+    }
+
+    var investType by remember(editingExpense, initialBucket) {
+        mutableStateOf(
+            when {
+                editingExpense?.bucket == "Savings" || initialBucket == "Savings" -> "Savings"
+                editingExpense?.category.equals("Mutual Funds", ignoreCase = true) -> "Mutual Funds"
+                else -> "Emergency Fund"
+            }
+        )
     }
 
     val context = LocalContext.current
@@ -152,9 +164,10 @@ fun AddExpenseSheet(
                 }
 
                 val headerTitle = when {
-                    editingExpense != null -> "Edit ${activeBucket.lowercase()}"
+                    editingExpense != null -> "Edit ${if (isInvestSave) "invest / save" else activeBucket.lowercase()}"
                     activeBucket == "Needs" -> "Add a need"
                     activeBucket == "Wants" -> "Add a want"
+                    isInvestSave -> "Add invest / save"
                     activeBucket == "Income" -> "Add income"
                     else -> "Add expense"
                 }
@@ -294,6 +307,118 @@ fun AddExpenseSheet(
                                     color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+                isInvestSave -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                        ) {
+                            listOf("Emergency Fund", "Mutual Funds", "Savings").forEach { option ->
+                                val chosen = investType == option
+                                Surface(
+                                    onClick = {
+                                        investType = option
+                                        if (option == "Savings") {
+                                            activeBucket = "Savings"
+                                            if (itemTitle == "Emergency Fund" || itemTitle == "Mutual Funds") {
+                                                itemTitle = ""
+                                            }
+                                        } else {
+                                            activeBucket = "Investment"
+                                            itemTitle = option
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (investType == "Savings") {
+                            if (savingsGoals.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    savingsGoals.forEach { goal ->
+                                        val selected = itemTitle.equals(goal.name, ignoreCase = true)
+                                        Surface(
+                                            onClick = { itemTitle = goal.name },
+                                            shape = RoundedCornerShape(100.dp),
+                                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                            )
+                                        ) {
+                                            Text(
+                                                text = goal.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Text(
+                                        text = "Savings goal / item",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    BasicTextField(
+                                        value = itemTitle,
+                                        onValueChange = { itemTitle = it },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        decorationBox = { innerTextField ->
+                                            Box(modifier = Modifier.fillMaxWidth()) {
+                                                if (itemTitle.isEmpty()) {
+                                                    Text(
+                                                        text = "e.g. Crochet bag, Perfume, Library fund",
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                    )
+                                                }
+                                                innerTextField()
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -454,6 +579,9 @@ fun AddExpenseSheet(
                     val amt = rawAmount.toDoubleOrNull() ?: 0.0
                     if (amt > 0) {
                         val finalCategory = when {
+                            isInvestSave -> {
+                                if (investType == "Savings") itemTitle.ifBlank { "Savings" } else investType
+                            }
                             isPlannedItem -> itemTitle.ifBlank { activeBucket }
                             isIncome -> selectedIncomeSource
                             else -> selectedCategory
@@ -479,6 +607,7 @@ fun AddExpenseSheet(
                     editingExpense != null -> "Save changes"
                     activeBucket == "Needs" -> "Save need"
                     activeBucket == "Wants" -> "Save want"
+                    isInvestSave -> "Save"
                     activeBucket == "Income" -> "Save income"
                     else -> "Save expense"
                 }

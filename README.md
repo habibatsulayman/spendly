@@ -34,16 +34,14 @@ Because I am the only user I had to design for, I could make strong choices: no 
 
 | Feature | What it does |
 | --- | --- |
-| **Daily spending, Needs/Wants balance & streak** | Track today's total on Home with your live **Needs left** and **Wants left** balances right underneath, a consecutive-day logging streak pill, one-tap **Quick log** chips for repeated spends, and past-day logging from the calendar. |
-| **Taslim greeting & Islamic reminders** | Warm taslim greeting (`Assalamu alaykum, Habeebah` / `dear Habeebah` / `Habibti` / `lovely` / `dearest`) paired with 24 soul-lifting Qur'an and Hadith reminders on wealth, charity, and barakah that rotate every 3 hours (or cycle on tap). |
-| **Quick add keypad & Delete Undo** | Log an expense (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income stream using a custom number pad, category chips, date selector, and optional note — with an app-wide **Undo** snackbar after deletions or quick logs. |
-| **Budget & Income screen** | Log multiple income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) even ahead of time for an upcoming month, and view your live **50:30:20** (or custom ratio) split. |
-| **Wants & Needs checklist & Quiet celebrations** | A dedicated monthly checklist for Needs, Wants, and Investment. Toggle *"Repeat every month"* on fixed Needs (with `Data` pre-configured), tick items off with gentle milestone celebrations when Investment or all Needs are sorted, or carry over unsorted items from last month. |
-| **Live budget tracking & Wants overflow protection** | As you tick items off, each category updates in real time. Daily `Food`, `Transport`, `Data`, `Personal Care`, and `Sadaqah` expenses automatically deduct from **Needs**, while `Other` expenses deduct from **Wants**. When **Wants** reaches ₦0 left, a warning banner appears and any excess automatically overflows into **Needs**. |
-| **Merged Insights, Wrap-Up & 7-Day Rhythm** | One screen: this month's total (including sorted Investment), a warm **Monthly wrap-up** reflection shown on the last day of the month, clickable category donut chart & searchable/filterable monthly transactions list, interactive **Last 7 days** bar chart, **All-time milestones** (Total Invested & Total Sadaqah since Nov 2026), and past months history with `% vs prev` badges. |
-| **Gentle daily log reminder** | Optional evening notification (default 8:30 PM, customizable via the bell icon on Home) nudging you to log the day's spending before bed. |
+| **Daily spending & balance overview** | Track today's total on Home alongside live **Needs** and **Wants** remaining balances, logging streaks, quick-log chips, and past-day logging. |
+| **Daily reminders & reflections** | Rotating reflections on mindful spending and charity, plus a customizable daily log reminder notification. |
+| **Quick add keypad & Undo** | Log expenses or income using a custom number pad, category chips, date selector, and optional notes — with **Undo** support after deletions. |
+| **Budget & Income** | Log income streams and automatically split your monthly budget using the **50:30:20** rule or custom ratios. |
+| **Wants, Needs & Goal tracking** | Monthly checklist for Needs (including recurring items), Wants, Investments, and multi-month Savings goals with cumulative progress tracking. |
+| **Insights & History** | Monthly spending totals, spending pace, category breakdown chart, searchable/filterable transactions with **CSV export**, and past-month comparisons. |
+| **Privacy & Local Backup** | **Privacy mode** (`₦•••••`) to hide balances on screen, plus 1-tap **JSON export/restore** from Settings. |
 | **Light & Dark themes** | Warm beige with forest & sage accents in light mode, and deep forest with sage accents in dark mode. |
-| **App icon** | A progress ring with a tick: a month getting sorted. |
 
 ---
 
@@ -65,9 +63,8 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 
 **Left = budget minus the total of items you have ticked as sorted (plus daily expenses in that bucket).**
 
-- Daily expenses logged under **Food**, **Transport**, **Data**, **Personal Care**, and **Sadaqah** are automatically deducted from **Needs**, while **Other** daily expenses are deducted from **Wants**.
-- If **Wants** reaches ₦0 left, Spendly displays a warning banner that your Wants budget is exhausted and automatically deducts any excess Wants spending from **Needs**.
-- Once **Investment** is ticked as sorted, it is also counted in **"Spent this month"** and appears in the monthly transaction list and **Past months** history.
+- Essential daily categories deduct from **Needs**, while discretionary spending deducts from **Wants** (with automatic overflow protection into **Needs** if **Wants** is exhausted).
+- Once **Investment** items are ticked as sorted, they are included in monthly spending totals and history.
 
 ---
 
@@ -75,11 +72,10 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 
 | Screen | Purpose |
 | --- | --- |
-| **Home** | Taslim greeting, daily log reminder bell, rotating Islamic reminders, date selector, today's total + live **Needs/Wants left** + logging streak, one-tap **Quick log** chips, and transactions |
-| **Budget & Income** | Total monthly income, live 50:30:20 / custom ratio split, `Edit budget`, and all logged income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) |
-| **Wants & Needs** | Monthly checklist for Needs (with recurring `Monthly` items like `Data`), Wants, and Investment, quiet milestone celebrations, Wants-exhausted overflow warning, and one-tap delete with Undo |
-| **Add / Edit sheet** | Amount first, date picker, number pad, category (`Food`, `Transport`, `Data`, `Personal Care`, `Sadaqah`, `Other`) or income source chips, optional note, and *"Repeat every month"* toggle for Needs |
-| **Insights** | Month total, **Monthly wrap-up** reflection, clickable category donut chart & searchable/filterable monthly transactions list, interactive **Last 7 days** bar chart, All-time Invested & Sadaqah milestones, and past months history |
+| **Home** | Daily summary, remaining **Needs/Wants** balances, logging streak, quick-log chips, and daily transactions |
+| **Budget & Income** | Monthly income streams, 50:30:20 / custom ratio split, and budget editing |
+| **Wants & Needs** | Monthly checklists for Needs, Wants, Investment, and multi-month Savings goals |
+| **Insights** | Monthly totals, spending pace, category breakdown chart, filterable transactions with CSV export, and past-month history |
 
 Navigation has four tabs: **Home**, **Budget & Income**, **Wants & Needs**, and **Insights**.
 
@@ -177,20 +173,12 @@ All data stays locally on your device via Room and `SharedPreferences`. There ar
 
 ## Roadmap
 
-- [x] Daily total and daily budget
-- [x] Select any past date to view or log forgotten daily expenses
-- [x] Taslim greeting (`Assalamu alaykum`) & 3-hour rotating Islamic reminders on wealth, provision, and charity
-- [x] Dedicated Budget & Income screen for multiple income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`)
-- [x] Monthly 50:30:20 & custom ratio budget screen
-- [x] Wants & Needs checklist with notes, one-tap delete, and automatic Wants-to-Needs overflow warning
-- [x] Dedicated `Sadaqah` and `Personal Care` categories deducted from Needs
-- [x] Recurring monthly Needs (`Data` pre-configured, toggleable on any Need)
-- [x] Gentle daily log reminder notification (customizable time)
-- [x] Budget "left" figures that update as items are ticked
-- [x] Merged Insights and History screen with clickable category donut chart, searchable/filterable monthly transactions list, and All-time Invested & Sadaqah milestones
+- [x] Daily expense logging, quick-log chips, and past-day selection
+- [x] 50:30:20 & custom ratio monthly budgeting
+- [x] Wants & Needs checklists, recurring items, and multi-month goal tracking
+- [x] Insights with category breakdown, transaction filtering, and CSV export
+- [x] Privacy mode, daily reminders, and local JSON backup/restore
 - [x] Light & Dark themes (forest and sage)
-- [x] Carry over unsorted items to the next month
-- [x] Copy last month's budget
 
 ---
 

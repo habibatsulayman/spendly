@@ -64,17 +64,28 @@ fun WantsAndNeedsScreen(
     viewModel: HomeViewModel,
     onAddNeed: () -> Unit,
     onAddWant: () -> Unit,
+    onAddInvestSave: () -> Unit = {},
     onOpenBudgetAndIncome: () -> Unit = {}
 ) {
     val selectedMonth by viewModel.selectedMonth.collectAsState()
     val budgetPlan by viewModel.budgetPlan.collectAsState()
     val needsItems by viewModel.needsItems.collectAsState()
     val wantsItems by viewModel.wantsItems.collectAsState()
+    val investSaveItems by viewModel.investSaveItems.collectAsState()
     val dailyNeedsSpent by viewModel.dailyNeedsSpent.collectAsState()
     val dailyWantsSpent by viewModel.dailyWantsSpent.collectAsState()
     val prevUnsorted by viewModel.previousMonthUnsortedItems.collectAsState()
     val recurringNeedTitles by viewModel.recurringNeedTitles.collectAsState()
+    val savingsGoals by viewModel.savingsGoals.collectAsState()
+    val savingsProgressByGoal by viewModel.savingsProgressByGoal.collectAsState()
+    val efGoalTarget by viewModel.efGoalTarget.collectAsState()
+    val efStartingBalance by viewModel.efStartingBalance.collectAsState()
+    val totalEfSaved by viewModel.totalEfSaved.collectAsState()
     val haptic = LocalHapticFeedback.current
+
+    var showEfGoalDialog by remember { mutableStateOf(false) }
+    var showAddSavingsGoalDialog by remember { mutableStateOf(false) }
+    var contributeGoal by remember { mutableStateOf<SavingsGoal?>(null) }
 
     var celebrationMessage by remember { mutableStateOf<String?>(null) }
     var celebrationTriggerId by remember { mutableIntStateOf(0) }
@@ -272,7 +283,7 @@ fun WantsAndNeedsScreen(
                         budget = budgetPlan.needsBudget,
                         extraDailySpent = dailyNeedsSpent + allocation.wantsOverflowToNeeds,
                         subtitleSuffix = if (allocation.wantsOverflowToNeeds > 0) {
-                            " · includes ₦${formatAmount(allocation.wantsOverflowToNeeds)} from Wants"
+                            " · includes ${formatCurrency(allocation.wantsOverflowToNeeds)} from Wants"
                         } else {
                             ""
                         },
@@ -298,7 +309,7 @@ fun WantsAndNeedsScreen(
                 item {
                     val wantsWarning = if (allocation.isWantsExhausted) {
                         if (allocation.wantsOverflowToNeeds > 0) {
-                            "No money left for wants — ₦${formatAmount(allocation.wantsOverflowToNeeds)} has been deducted from your Needs budget."
+                            "No money left for wants — ${formatCurrency(allocation.wantsOverflowToNeeds)} has been deducted from your Needs budget."
                         } else {
                             "No money left for wants — any extra want will be deducted from your Needs budget."
                         }
@@ -324,26 +335,100 @@ fun WantsAndNeedsScreen(
                     )
                 }
 
-                // INVESTMENT Card
+                // INVEST & SAVE (30%) Checklist Section (User enters exact amounts just like Needs & Wants)
                 item {
-                    InvestmentCard(
-                        amount = budgetPlan.investmentBudget,
-                        ratio = budgetPlan.investmentRatio,
-                        isSorted = budgetPlan.investmentSorted,
-                        onToggle = {
-                            val becomingSorted = !budgetPlan.investmentSorted
-                            viewModel.toggleInvestmentSorted()
-                            if (becomingSorted) {
-                                triggerCelebration("MashaAllah — ${selectedMonth.shortMonthName} Investment sorted!")
-                            } else {
+                    val isLegacySingleMode = budgetPlan.investmentSorted && investSaveItems.isEmpty()
+
+                    if (isLegacySingleMode) {
+                        InvestmentCard(
+                            amount = budgetPlan.investmentBudget,
+                            ratio = budgetPlan.investmentRatio,
+                            isSorted = budgetPlan.investmentSorted,
+                            onToggle = {
+                                val becomingSorted = !budgetPlan.investmentSorted
+                                viewModel.toggleInvestmentSorted()
+                                if (becomingSorted) {
+                                    triggerCelebration("MashaAllah — ${selectedMonth.shortMonthName} Investment sorted!")
+                                } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onEditBudget = onOpenBudgetAndIncome
+                        )
+                    } else {
+                        BucketChecklistSection(
+                            headerLabel = "INVEST & SAVE (${budgetPlan.investmentRatio}%)",
+                            budget = budgetPlan.investmentBudget,
+                            items = investSaveItems,
+                            addLabel = "+ Add invest / save",
+                            onToggleItem = { toggled ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        },
-                        onEditBudget = onOpenBudgetAndIncome
+                                val becomingSorted = !toggled.isSorted
+                                val remainingUnsorted = investSaveItems.count { !it.isSorted && it.id != toggled.id }
+                                viewModel.toggleExpenseSorted(toggled)
+                                if (becomingSorted && investSaveItems.isNotEmpty() && remainingUnsorted == 0) {
+                                    triggerCelebration("MashaAllah — all ${selectedMonth.shortMonthName} Invest & Save sorted!")
+                                } else if (becomingSorted) {
+                                    triggerCelebration("MashaAllah — ${toggled.category} sorted!")
+                                }
+                            },
+                            onEditItem = { viewModel.setEditingExpense(it) },
+                            onDeleteItem = { viewModel.deleteExpense(it) },
+                            onAddClick = onAddInvestSave
+                        )
+                    }
+                }
+
+                // Multi-Month EF & Savings Goals Progress Card
+                item {
+                    SavingsGoalsOverviewCard(
+                        efGoalTarget = efGoalTarget,
+                        totalEfSaved = totalEfSaved,
+                        savingsGoals = savingsGoals,
+                        savingsProgressByGoal = savingsProgressByGoal,
+                        onEditEfGoal = { showEfGoalDialog = true },
+                        onAddGoal = { showAddSavingsGoalDialog = true },
+                        onDeleteGoal = { viewModel.deleteSavingsGoal(it.id) },
+                        onContributeGoal = { goal -> contributeGoal = goal }
                     )
                 }
             }
         }
+        }
+
+        if (showEfGoalDialog) {
+            EfGoalDialog(
+                currentEfTarget = efGoalTarget,
+                currentEfStarting = efStartingBalance,
+                onDismiss = { showEfGoalDialog = false },
+                onSave = { efTarget, efStart ->
+                    viewModel.setEfGoalSettings(efTarget, efStart)
+                    showEfGoalDialog = false
+                }
+            )
+        }
+
+        if (showAddSavingsGoalDialog) {
+            AddSavingsGoalDialog(
+                onDismiss = { showAddSavingsGoalDialog = false },
+                onSave = { name, target ->
+                    viewModel.addSavingsGoal(name, target)
+                    showAddSavingsGoalDialog = false
+                }
+            )
+        }
+
+        contributeGoal?.let { goal ->
+            val sortedInvestSave = investSaveItems.sumOf { it.amount }
+            ContributeSavingsGoalDialog(
+                goal = goal,
+                suggestedAmount = (budgetPlan.investmentBudget - sortedInvestSave).coerceAtLeast(0.0),
+                onDismiss = { contributeGoal = null },
+                onSave = { amount, note ->
+                    viewModel.addSavingsContribution(goal.name, amount, note)
+                    contributeGoal = null
+                }
+            )
         }
 
         // ── Quiet Milestone Celebration Overlay ─────────────────────────────
@@ -479,9 +564,9 @@ private fun BucketChecklistSection(
             )
             Text(
                 text = if (budget > 0) {
-                    "${if (left < 0) "-" else ""}₦${formatAmount(abs(left))} left"
+                    "${formatCurrency(abs(left), prefix = if (left < 0) "-₦" else "₦")} left"
                 } else {
-                    "₦${formatAmount(sortedTotal)} sorted"
+                    "${formatCurrency(sortedTotal)} sorted"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -510,9 +595,9 @@ private fun BucketChecklistSection(
         Spacer(modifier = Modifier.height(6.dp))
 
         val subtitleText = if (clampLeftAtZero && budget > 0 && sortedTotal >= budget) {
-            "₦${formatAmount(budget)} sorted"
+            "${formatCurrency(budget)} sorted"
         } else {
-            "₦${formatAmount(sortedTotal)} sorted of ₦${formatAmount(budget)}$subtitleSuffix"
+            "${formatCurrency(sortedTotal)} sorted of ${formatCurrency(budget)}$subtitleSuffix"
         }
 
         Text(
@@ -618,7 +703,7 @@ private fun BucketChecklistSection(
                         }
 
                         Text(
-                            text = "₦${formatAmount(item.amount)}",
+                            text = formatCurrency(item.amount),
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -704,13 +789,381 @@ private fun InvestmentCard(
             }
 
             Text(
-                text = "₦${formatAmount(amount)}",
+                text = formatCurrency(amount),
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
+}
+
+@Composable
+private fun SavingsGoalsOverviewCard(
+    efGoalTarget: Double,
+    totalEfSaved: Double,
+    savingsGoals: List<SavingsGoal>,
+    savingsProgressByGoal: Map<String, Double>,
+    onEditEfGoal: () -> Unit,
+    onAddGoal: () -> Unit,
+    onDeleteGoal: (SavingsGoal) -> Unit,
+    onContributeGoal: (SavingsGoal) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "GOALS TRACKER",
+                style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "+ New goal",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onAddGoal() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Emergency Fund (EF) cumulative tracker
+                Surface(
+                    onClick = onEditEfGoal,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Emergency Fund (EF)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (efGoalTarget > 0.0) {
+                                    "${formatCurrency(totalEfSaved)} / ${formatCurrency(efGoalTarget)}"
+                                } else {
+                                    formatCurrency(totalEfSaved)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (efGoalTarget > 0.0) {
+                            val efProgress = (totalEfSaved / efGoalTarget).toFloat().coerceIn(0f, 1f)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outline)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(efProgress)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (efGoalTarget > 0.0) "Tap to update EF target or starting balance" else "Tap to set an EF target",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Multi-month Savings Goals (e.g. Crochet bag, Perfume, Skincare, Library fund)
+                if (savingsGoals.isEmpty()) {
+                    Text(
+                        text = "Add a savings goal for multi-month purchases (e.g. Crochet bag, Perfume, Library fund).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    savingsGoals.forEach { goal ->
+                        val savedSoFar = savingsProgressByGoal[goal.name.trim().lowercase()] ?: 0.0
+                        val progress = (savedSoFar / goal.targetAmount).toFloat().coerceIn(0f, 1f)
+                        Surface(
+                            onClick = { onContributeGoal(goal) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.background,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = goal.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "${formatCurrency(savedSoFar)} / ${formatCurrency(goal.targetAmount)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    IconButton(
+                                        onClick = { onDeleteGoal(goal) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete goal ${goal.name}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(progress)
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (savedSoFar >= goal.targetAmount) "Goal reached — MashaAllah!" else "Tap to add this month's top-up",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EfGoalDialog(
+    currentEfTarget: Double,
+    currentEfStarting: Double,
+    onDismiss: () -> Unit,
+    onSave: (efTarget: Double, efStarting: Double) -> Unit
+) {
+    var efTargetText by remember { mutableStateOf(if (currentEfTarget > 0) currentEfTarget.toLong().toString() else "") }
+    var efStartText by remember { mutableStateOf(if (currentEfStarting > 0) currentEfStarting.toLong().toString() else "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = "Emergency Fund goal",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = efTargetText,
+                    onValueChange = { efTargetText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Emergency Fund target (₦)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = efStartText,
+                    onValueChange = { efStartText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Existing EF balance (₦, optional)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        efTargetText.toDoubleOrNull() ?: 0.0,
+                        efStartText.toDoubleOrNull() ?: 0.0
+                    )
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun AddSavingsGoalDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String, targetAmount: Double) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var targetText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = "New savings goal",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Goal name (e.g. Crochet bag, Perfume)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = targetText,
+                    onValueChange = { targetText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Target amount (₦)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = targetText.toDoubleOrNull() ?: 0.0
+                    if (name.isNotBlank() && amt > 0.0) onSave(name.trim(), amt)
+                },
+                enabled = name.isNotBlank() && (targetText.toDoubleOrNull() ?: 0.0) > 0.0,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Save goal")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ContributeSavingsGoalDialog(
+    goal: SavingsGoal,
+    suggestedAmount: Double,
+    onDismiss: () -> Unit,
+    onSave: (amount: Double, note: String) -> Unit
+) {
+    var amountText by remember {
+        mutableStateOf(if (suggestedAmount > 0.0) suggestedAmount.toLong().toString() else "")
+    }
+    var noteText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = "Add to ${goal.name}",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Amount for this month (₦)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("Note (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amt = amountText.toDoubleOrNull() ?: 0.0
+                    if (amt > 0.0) onSave(amt, noteText.trim())
+                },
+                enabled = (amountText.toDoubleOrNull() ?: 0.0) > 0.0,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
@@ -978,7 +1431,7 @@ fun MonthlyBudgetScreenDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "+₦${formatAmount(item.amount)}",
+                                    text = formatCurrency(item.amount, prefix = "+₦"),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary
@@ -1146,7 +1599,7 @@ fun MonthlyBudgetScreenDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "₦${formatAmount(totalAllocated)} · $allocatedPct%",
+                            text = "${formatCurrency(totalAllocated)} · $allocatedPct%",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
