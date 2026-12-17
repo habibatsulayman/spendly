@@ -19,21 +19,23 @@ data class MonthlyBudgetPlan(
     val needsBudget: Double = 0.0,
     val wantsBudget: Double = 0.0,
     val investmentBudget: Double = 0.0,
-    val needsRatio: Int = 50,
+    val goalsBudget: Double = 0.0,
+    val needsRatio: Int = 45,
     val investmentRatio: Int = 30,
-    val wantsRatio: Int = 20,
+    val goalsRatio: Int = 10,
+    val wantsRatio: Int = 15,
     val investmentSorted: Boolean = false,
     val investmentSortedAt: Long = 0L,
-    val efSharePct: Int = 40,
-    val mutualFundsSharePct: Int = 35,
-    val savingsSharePct: Int = 25,
+    val efSharePct: Int = 50,
+    val mutualFundsSharePct: Int = 50,
+    val savingsSharePct: Int = 0,
     val efSorted: Boolean = false,
     val efSortedAt: Long = 0L,
     val mutualFundsSorted: Boolean = false,
     val mutualFundsSortedAt: Long = 0L
 ) {
     val totalAllocated: Double
-        get() = needsBudget + wantsBudget + investmentBudget
+        get() = needsBudget + investmentBudget + goalsBudget + wantsBudget
 
     val hasBudget: Boolean
         get() = totalAllocated > 0.0 || income > 0.0
@@ -45,7 +47,7 @@ data class MonthlyBudgetPlan(
         get() = investmentBudget * (mutualFundsSharePct / 100.0)
 
     val savingsBudget: Double
-        get() = investmentBudget * (savingsSharePct / 100.0)
+        get() = goalsBudget
 
     fun withLoggedIncome(loggedIncome: Double): MonthlyBudgetPlan {
         return if (loggedIncome > 0.0) {
@@ -53,9 +55,11 @@ data class MonthlyBudgetPlan(
                 income = loggedIncome,
                 needsBudget = loggedIncome * (needsRatio / 100.0),
                 investmentBudget = loggedIncome * (investmentRatio / 100.0),
+                goalsBudget = loggedIncome * (goalsRatio / 100.0),
                 wantsBudget = loggedIncome * (wantsRatio / 100.0),
                 needsRatio = needsRatio,
                 investmentRatio = investmentRatio,
+                goalsRatio = goalsRatio,
                 wantsRatio = wantsRatio,
                 investmentSorted = investmentSorted,
                 investmentSortedAt = investmentSortedAt,
@@ -630,6 +634,25 @@ class HomeViewModel(
                     } else if (expense.bucket == "Wants") {
                         repository.addExpense(expense.copy(bucket = "Needs"))
                     }
+                } else if (expense.bucket != "Income" && CategoryHelper.isDebtExpense(expense)) {
+                    if (expense.bucket == "Expense" && expense.category != "Debt") {
+                        val updatedDesc = if (expense.description.isBlank() &&
+                            expense.category != "Other" &&
+                            !expense.category.equals("Debt", ignoreCase = true)
+                        ) {
+                            expense.category
+                        } else {
+                            expense.description
+                        }
+                        repository.addExpense(
+                            expense.copy(
+                                category = "Debt",
+                                description = updatedDesc
+                            )
+                        )
+                    } else if (expense.bucket == "Wants") {
+                        repository.addExpense(expense.copy(bucket = "Needs"))
+                    }
                 } else if (expense.bucket != "Income" && CategoryHelper.isTransferExpense(expense)) {
                     if (expense.bucket == "Expense" && expense.category != "Transfers") {
                         val updatedDesc = if (expense.description.isBlank() &&
@@ -662,6 +685,126 @@ class HomeViewModel(
                 )
                 saveRecurringNeeds(listOf(dataTemplate))
                 prefs.edit().putBoolean("recurring_needs_seeded_v1", true).apply()
+            }
+
+            if (!prefs.getBoolean("migrated_4_bucket_goals_v1", false)) {
+                // 1. Update default 4-bucket ratios (45/30/15/10) and current month if still on 50/30/20
+                val curM = _selectedMonth.value
+                val p = keyPrefix(curM)
+                val editor = prefs.edit()
+                    .putInt("default_ratio_needs", 45)
+                    .putInt("default_ratio_invest", 30)
+                    .putInt("default_ratio_goals", 15)
+                    .putInt("default_ratio_wants", 10)
+                    .putInt("default_share_ef", 50)
+                    .putInt("default_share_mf", 50)
+                    .putInt("default_share_savings", 0)
+
+                if (!prefs.contains("${p}ratio_goals")) {
+                    val inc = prefs.getFloat("${p}income", 0f).toDouble()
+                    editor
+                        .putInt("${p}ratio_needs", 45)
+                        .putInt("${p}ratio_invest", 30)
+                        .putInt("${p}ratio_goals", 15)
+                        .putInt("${p}ratio_wants", 10)
+                    if (inc > 0.0) {
+                        editor
+                            .putFloat("${p}needs", (inc * 0.45).toFloat())
+                            .putFloat("${p}invest", (inc * 0.30).toFloat())
+                            .putFloat("${p}goals", (inc * 0.15).toFloat())
+                            .putFloat("${p}wants", (inc * 0.10).toFloat())
+                    }
+                }
+
+                // 2. Seed Library fund, Skincare, Crochet bag, and Kitchen fund if missing
+                val seedGoalNames = listOf("Library fund", "Skincare", "Crochet bag", "Kitchen fund")
+                val currentGoals = _savingsGoals.value.toMutableList()
+                var goalsChanged = false
+                seedGoalNames.forEach { goalName ->
+                    if (currentGoals.none { it.name.equals(goalName, ignoreCase = true) }) {
+                        currentGoals.add(
+                            SavingsGoal(
+                                id = UUID.randomUUID().toString(),
+                                name = goalName,
+                                targetAmount = 0.0
+                            )
+                        )
+                        goalsChanged = true
+                    }
+                }
+                if (goalsChanged) {
+                    _savingsGoals.value = currentGoals
+                    editor.putString("savings_goals_v1", encodeSavingsGoals(currentGoals))
+                }
+
+                editor.putBoolean("migrated_4_bucket_goals_v1", true).apply()
+                refreshBudgetPlan()
+
+                // 3. Migrate pre-existing Library fund, Skincare, Crochet bag, and Kitchen fund entries into Goals (Savings)
+                all.forEach { expense ->
+                    if (expense.bucket != "Income") {
+                        val combined = "${expense.category} ${expense.description}".lowercase()
+                        val matchedGoal = when {
+                            combined.contains("library") -> "Library fund"
+                            combined.contains("skincare") || combined.contains("skin care") -> "Skincare"
+                            combined.contains("crochet") -> "Crochet bag"
+                            combined.contains("kitchen") -> "Kitchen fund"
+                            else -> null
+                        }
+                        if (matchedGoal != null &&
+                            (expense.bucket != "Savings" || !expense.category.equals(matchedGoal, ignoreCase = true))
+                        ) {
+                            repository.addExpense(
+                                expense.copy(
+                                    bucket = "Savings",
+                                    category = matchedGoal,
+                                    isSorted = if (expense.bucket == "Expense") true else expense.isSorted
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Ensure any existing "Library" savings entries are normalized to "Library fund"
+            if (!prefs.getBoolean("normalized_library_goal_v1", false)) {
+                all.forEach { expense ->
+                    if (expense.bucket == "Savings" && expense.category.trim().equals("Library", ignoreCase = true)) {
+                        repository.addExpense(expense.copy(category = "Library fund"))
+                    }
+                }
+                prefs.edit().putBoolean("normalized_library_goal_v1", true).apply()
+            }
+
+            if (!prefs.getBoolean("migrated_debt_needs_and_45_30_10_15_v1", false)) {
+                val curM = _selectedMonth.value
+                val p = keyPrefix(curM)
+                val inc = prefs.getFloat("${p}income", 0f).toDouble()
+                val editor = prefs.edit()
+                    .putInt("default_ratio_needs", 45)
+                    .putInt("default_ratio_invest", 30)
+                    .putInt("default_ratio_goals", 10)
+                    .putInt("default_ratio_wants", 15)
+                    .putInt("${p}ratio_needs", 45)
+                    .putInt("${p}ratio_invest", 30)
+                    .putInt("${p}ratio_goals", 10)
+                    .putInt("${p}ratio_wants", 15)
+                if (inc > 0.0) {
+                    editor
+                        .putFloat("${p}needs", (inc * 0.45).toFloat())
+                        .putFloat("${p}invest", (inc * 0.30).toFloat())
+                        .putFloat("${p}goals", (inc * 0.10).toFloat())
+                        .putFloat("${p}wants", (inc * 0.15).toFloat())
+                }
+                editor.putBoolean("migrated_debt_needs_and_45_30_10_15_v1", true).apply()
+                refreshBudgetPlan()
+
+                // Move any Debt items out of Wants into Needs
+                all.forEach { expense ->
+                    if (expense.bucket == "Wants" && CategoryHelper.isDebtExpense(expense)) {
+                        repository.addExpense(expense.copy(bucket = "Needs"))
+                    }
+                }
             }
 
             ensureRecurringNeedsForMonth(_selectedMonth.value)
@@ -879,6 +1022,10 @@ class HomeViewModel(
         .map { list -> list.filter { it.bucket == "Savings" }.sortedBy { it.id } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val investmentItems: StateFlow<List<Expense>> = selectedMonthItems
+        .map { list -> list.filter { it.bucket == "Investment" }.sortedBy { it.id } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val investSaveItems: StateFlow<List<Expense>> = selectedMonthItems
         .map { list -> list.filter { it.bucket == "Investment" || it.bucket == "Savings" }.sortedBy { it.id } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -917,27 +1064,33 @@ class HomeViewModel(
     fun loadBudgetPlanFor(m: MonthYear): MonthlyBudgetPlan {
         val p = keyPrefix(m)
         val income = prefs.getFloat("${p}income", 0f).toDouble()
-        val defaultN = prefs.getInt("default_ratio_needs", 50)
+        val defaultN = prefs.getInt("default_ratio_needs", 45)
         val defaultI = prefs.getInt("default_ratio_invest", 30)
-        val defaultW = prefs.getInt("default_ratio_wants", 20)
+        val defaultG = prefs.getInt("default_ratio_goals", 10)
+        val defaultW = prefs.getInt("default_ratio_wants", 15)
         val needsRatio = prefs.getInt("${p}ratio_needs", defaultN)
         val investRatio = prefs.getInt("${p}ratio_invest", defaultI)
+        val goalsRatio = prefs.getInt("${p}ratio_goals", defaultG)
         val wantsRatio = prefs.getInt("${p}ratio_wants", defaultW)
 
         var needs = prefs.getFloat("${p}needs", 0f).toDouble()
         var wants = prefs.getFloat("${p}wants", 0f).toDouble()
         var invest = prefs.getFloat("${p}invest", 0f).toDouble()
+        var goals = prefs.getFloat("${p}goals", 0f).toDouble()
 
-        if (income > 0 && !prefs.contains("${p}ratio_invest")) {
+        if (income > 0 && !prefs.contains("${p}ratio_goals")) {
             needs = income * (needsRatio / 100.0)
             invest = income * (investRatio / 100.0)
+            goals = income * (goalsRatio / 100.0)
             wants = income * (wantsRatio / 100.0)
             prefs.edit()
                 .putFloat("${p}needs", needs.toFloat())
                 .putFloat("${p}invest", invest.toFloat())
+                .putFloat("${p}goals", goals.toFloat())
                 .putFloat("${p}wants", wants.toFloat())
                 .putInt("${p}ratio_needs", needsRatio)
                 .putInt("${p}ratio_invest", investRatio)
+                .putInt("${p}ratio_goals", goalsRatio)
                 .putInt("${p}ratio_wants", wantsRatio)
                 .apply()
         }
@@ -952,9 +1105,9 @@ class HomeViewModel(
             prefs.getLong("${p}invest_sorted_at", 0L)
         }
 
-        val defaultEf = prefs.getInt("default_share_ef", 40)
-        val defaultMf = prefs.getInt("default_share_mf", 35)
-        val defaultSav = prefs.getInt("default_share_savings", 25)
+        val defaultEf = prefs.getInt("default_share_ef", 50)
+        val defaultMf = prefs.getInt("default_share_mf", 50)
+        val defaultSav = prefs.getInt("default_share_savings", 0)
         val efSharePct = prefs.getInt("${p}share_ef", defaultEf)
         val mfSharePct = prefs.getInt("${p}share_mf", defaultMf)
         val savingsSharePct = prefs.getInt("${p}share_savings", defaultSav)
@@ -968,8 +1121,10 @@ class HomeViewModel(
             needsBudget = needs,
             wantsBudget = wants,
             investmentBudget = invest,
+            goalsBudget = goals,
             needsRatio = needsRatio,
             investmentRatio = investRatio,
+            goalsRatio = goalsRatio,
             wantsRatio = wantsRatio,
             investmentSorted = investSorted,
             investmentSortedAt = investSortedAt,
@@ -1019,9 +1174,11 @@ class HomeViewModel(
         needs: Double,
         wants: Double,
         investment: Double,
-        needsRatio: Int = 50,
+        goals: Double = 0.0,
+        needsRatio: Int = 45,
         investmentRatio: Int = 30,
-        wantsRatio: Int = 20
+        goalsRatio: Int = 10,
+        wantsRatio: Int = 15
     ) {
         val m = _selectedMonth.value
         val p = keyPrefix(m)
@@ -1031,11 +1188,14 @@ class HomeViewModel(
             .putFloat("${p}needs", needs.toFloat())
             .putFloat("${p}wants", wants.toFloat())
             .putFloat("${p}invest", investment.toFloat())
+            .putFloat("${p}goals", goals.toFloat())
             .putInt("${p}ratio_needs", needsRatio)
             .putInt("${p}ratio_invest", investmentRatio)
+            .putInt("${p}ratio_goals", goalsRatio)
             .putInt("${p}ratio_wants", wantsRatio)
             .putInt("default_ratio_needs", needsRatio)
             .putInt("default_ratio_invest", investmentRatio)
+            .putInt("default_ratio_goals", goalsRatio)
             .putInt("default_ratio_wants", wantsRatio)
             .apply()
         _storedBudgetPlan.value = cur.copy(
@@ -1043,8 +1203,10 @@ class HomeViewModel(
             needsBudget = needs,
             wantsBudget = wants,
             investmentBudget = investment,
+            goalsBudget = goals,
             needsRatio = needsRatio,
             investmentRatio = investmentRatio,
+            goalsRatio = goalsRatio,
             wantsRatio = wantsRatio
         )
         _budgetVersion.value += 1
@@ -1077,6 +1239,20 @@ class HomeViewModel(
             .putFloat("ef_starting_balance", startingBalance.coerceAtLeast(0.0).toFloat())
             .apply()
         _budgetVersion.value += 1
+    }
+
+    fun ensureSavingsGoalExists(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        if (_savingsGoals.value.none { it.name.equals(cleanName, ignoreCase = true) }) {
+            val updated = _savingsGoals.value + SavingsGoal(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                targetAmount = 0.0
+            )
+            _savingsGoals.value = updated
+            prefs.edit().putString("savings_goals_v1", encodeSavingsGoals(updated)).apply()
+        }
     }
 
     fun addSavingsGoal(name: String, targetAmount: Double) {
@@ -1328,12 +1504,14 @@ class HomeViewModel(
         note: String,
         amount: Double,
         bucket: String,
-        isRecurring: Boolean = false
+        isRecurring: Boolean = false,
+        timestamp: Long? = null,
+        isSorted: Boolean = false
     ) {
         viewModelScope.launch {
             val m = _selectedMonth.value
             val nowCal = Calendar.getInstance()
-            val timestamp = if (nowCal.get(Calendar.YEAR) == m.year && nowCal.get(Calendar.MONTH) == m.month) {
+            val resolvedTimestamp = timestamp ?: if (nowCal.get(Calendar.YEAR) == m.year && nowCal.get(Calendar.MONTH) == m.month) {
                 System.currentTimeMillis()
             } else {
                 Calendar.getInstance().apply { set(m.year, m.month, 1, 12, 0, 0) }.timeInMillis
@@ -1346,9 +1524,9 @@ class HomeViewModel(
                     amount = amount,
                     category = title,       // Item title stored in category
                     description = note,     // Optional subtitle stored in description
-                    date = timestamp,
+                    date = resolvedTimestamp,
                     bucket = bucket,        // "Needs" or "Wants"
-                    isSorted = false
+                    isSorted = isSorted
                 )
             )
         }
@@ -1356,7 +1534,17 @@ class HomeViewModel(
 
     fun toggleExpenseSorted(expense: Expense) {
         viewModelScope.launch {
-            repository.addExpense(expense.copy(isSorted = !expense.isSorted))
+            val becomingSorted = !expense.isSorted
+            val m = _selectedMonth.value
+            val nowCal = Calendar.getInstance()
+            val isCurrentMonth = nowCal.get(Calendar.YEAR) == m.year &&
+                nowCal.get(Calendar.MONTH) == m.month
+            val updatedDate = if (becomingSorted && isCurrentMonth) {
+                System.currentTimeMillis()
+            } else {
+                expense.date
+            }
+            repository.addExpense(expense.copy(isSorted = becomingSorted, date = updatedDate))
         }
     }
 

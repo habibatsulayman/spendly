@@ -624,10 +624,10 @@ fun SpentTodayCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = formatCurrency(abs(needsLeft), prefix = if (needsLeft < 0) "-₦" else "₦"),
+                        text = formatCurrency(needsLeft.coerceAtLeast(0.0)),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (needsLeft < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        color = if (needsLeft <= 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                 }
 

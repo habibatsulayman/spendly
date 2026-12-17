@@ -276,7 +276,7 @@ class SummaryViewModel(
             return expense.category.ifBlank { "Investment" }
         }
         if (expense.bucket == "Savings") {
-            return "Savings"
+            return "Goals"
         }
 
         // For daily expenses ("Expense"), always respect the user's explicit category choice
@@ -284,13 +284,16 @@ class SummaryViewModel(
         if (expense.bucket == "Expense") {
             return when {
                 expense.category.equals("Food", ignoreCase = true) -> "Food"
+                expense.category.equals("Snacks", ignoreCase = true) -> "Snacks"
                 expense.category.equals("Transport", ignoreCase = true) -> "Transport"
                 expense.category.equals("Data", ignoreCase = true) -> "Data"
                 expense.category.equals("Personal Care", ignoreCase = true) -> "Personal Care"
                 expense.category.equals("Sadaqah", ignoreCase = true) -> "Sadaqah"
+                expense.category.equals("Debt", ignoreCase = true) -> "Debt"
                 expense.category.equals("Transfers", ignoreCase = true) -> "Transfers"
                 CategoryHelper.isSadaqahExpense(expense) -> "Sadaqah"
                 CategoryHelper.isPersonalCareExpense(expense) -> "Personal Care"
+                CategoryHelper.isDebtExpense(expense) -> "Debt"
                 CategoryHelper.isTransferExpense(expense) -> "Transfers"
                 expense.category.equals("Other", ignoreCase = true) -> "Other"
                 else -> expense.category.ifBlank { "Other" }
@@ -451,7 +454,7 @@ class SummaryViewModel(
                 .filter { it.bucket == "Income" }
                 .sumOf { it.amount }
             val investSaveFromItems = monthItems
-                .filter { (it.bucket == "Investment" || it.bucket == "Savings") && it.isSorted }
+                .filter { it.bucket == "Investment" && it.isSorted }
                 .sumOf { it.amount }
             val invested = (investmentProvider?.invoke(year, month, loggedIncome) ?: 0.0) + investSaveFromItems
             if (invested > 0.0) {
@@ -508,7 +511,7 @@ class SummaryViewModel(
             it.bucket != "Investment" && CategoryHelper.isSadaqahExpense(it)
         }
         val totalInvested = investEntries.sumOf { it.second } +
-            summary.transactions.filter { it.bucket == "Investment" || it.bucket == "Savings" }.sumOf { it.amount }
+            summary.transactions.filter { it.bucket == "Investment" }.sumOf { it.amount }
         buildMonthlyWrapUp(
             monthName = monthShortFmt.format(selCal.time),
             currentTotal = summary.totalAmount,

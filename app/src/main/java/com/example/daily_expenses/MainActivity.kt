@@ -253,6 +253,11 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                         addSheetInitialBucket = "Investment"
                         showAddSheet = true
                     },
+                    onAddGoalTopUp = {
+                        homeViewModel.setEditingExpense(null)
+                        addSheetInitialBucket = "Savings"
+                        showAddSheet = true
+                    },
                     onOpenBudgetAndIncome = {
                         navController.navigate("budget_income") {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -318,12 +323,17 @@ fun SpendlyApp(repository: com.example.daily_expenses.data.repository.ExpenseRep
                 } else {
                     when (bucket) {
                         "Needs", "Wants", "Investment", "Savings" -> {
+                            if (addSheetInitialBucket == "Expense" && bucket == "Savings") {
+                                homeViewModel.ensureSavingsGoalExists(category)
+                            }
                             homeViewModel.addPlannedItem(
                                 title = category,
                                 note = description,
                                 amount = amount,
                                 bucket = bucket,
-                                isRecurring = bucket == "Needs" && isRecurring
+                                isRecurring = bucket == "Needs" && isRecurring,
+                                timestamp = if (addSheetInitialBucket == "Expense" && bucket == "Savings") dateMillis else null,
+                                isSorted = addSheetInitialBucket == "Expense" && bucket == "Savings"
                             )
                         }
                         "Income" -> {

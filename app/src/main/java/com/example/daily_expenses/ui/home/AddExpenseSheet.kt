@@ -95,6 +95,20 @@ fun AddExpenseSheet(
         )
     }
 
+    var selectedGoalName by remember(editingExpense, savingsGoals) {
+        mutableStateOf(
+            if (editingExpense != null && editingExpense.bucket == "Savings") {
+                editingExpense.category
+            } else {
+                savingsGoals.firstOrNull()?.name ?: ""
+            }
+        )
+    }
+
+    var isCreatingNewGoal by remember(editingExpense) {
+        mutableStateOf(false)
+    }
+
     var selectedIncomeSource by remember(editingExpense) {
         mutableStateOf(
             if (editingExpense != null && activeBucket == "Income" && CategoryHelper.incomeSources.contains(editingExpense.category))
@@ -164,10 +178,15 @@ fun AddExpenseSheet(
                 }
 
                 val headerTitle = when {
-                    editingExpense != null -> "Edit ${if (isInvestSave) "invest / save" else activeBucket.lowercase()}"
+                    editingExpense != null -> when (activeBucket) {
+                        "Investment" -> "Edit investment"
+                        "Savings" -> "Edit goal top-up"
+                        else -> "Edit ${activeBucket.lowercase()}"
+                    }
                     activeBucket == "Needs" -> "Add a need"
                     activeBucket == "Wants" -> "Add a want"
-                    isInvestSave -> "Add invest / save"
+                    activeBucket == "Investment" -> "Add investment"
+                    activeBucket == "Savings" -> "Add goal top-up"
                     activeBucket == "Income" -> "Add income"
                     else -> "Add expense"
                 }
@@ -256,29 +275,124 @@ fun AddExpenseSheet(
             // ── Category Pills (for Daily Expense), Source Pills (for Income), OR Item Title (for Needs/Wants) ──
             when {
                 activeBucket == "Expense" -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CategoryHelper.predefinedCategories.forEach { cat ->
-                            val chosen = selectedCategory == cat
-                            Surface(
-                                onClick = { selectedCategory = cat },
-                                shape = RoundedCornerShape(100.dp),
-                                color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                        ) {
+                            CategoryHelper.predefinedCategories.forEach { cat ->
+                                val chosen = selectedCategory == cat
+                                Surface(
+                                    onClick = { selectedCategory = cat },
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.background,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                    )
+                                ) {
+                                    Text(
+                                        text = cat,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (selectedCategory == "Goal") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                             ) {
-                                Text(
-                                    text = cat,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                                )
+                                savingsGoals.forEach { goal ->
+                                    val goalSelected = !isCreatingNewGoal && selectedGoalName.equals(goal.name, ignoreCase = true)
+                                    Surface(
+                                        onClick = {
+                                            isCreatingNewGoal = false
+                                            selectedGoalName = goal.name
+                                        },
+                                        shape = RoundedCornerShape(100.dp),
+                                        color = if (goalSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (goalSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                        )
+                                    ) {
+                                        Text(
+                                            text = goal.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (goalSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        isCreatingNewGoal = true
+                                        selectedGoalName = ""
+                                    },
+                                    shape = RoundedCornerShape(100.dp),
+                                    color = if (isCreatingNewGoal) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isCreatingNewGoal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                    )
+                                ) {
+                                    Text(
+                                        text = "+ New goal",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isCreatingNewGoal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            if (isCreatingNewGoal || savingsGoals.isEmpty()) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                        Text(
+                                            text = "New goal name",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        BasicTextField(
+                                            value = selectedGoalName,
+                                            onValueChange = { selectedGoalName = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            decorationBox = { inner ->
+                                                Box {
+                                                    if (selectedGoalName.isEmpty()) {
+                                                        Text(
+                                                            text = "e.g. Travel fund",
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                                        )
+                                                    }
+                                                    inner()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -578,7 +692,10 @@ fun AddExpenseSheet(
                 onClick = {
                     val amt = rawAmount.toDoubleOrNull() ?: 0.0
                     if (amt > 0) {
+                        val isDailyGoal = activeBucket == "Expense" && selectedCategory == "Goal"
+                        val finalBucket = if (isDailyGoal) "Savings" else activeBucket
                         val finalCategory = when {
+                            isDailyGoal -> selectedGoalName.ifBlank { noteText.trim().ifBlank { "Goal" } }
                             isInvestSave -> {
                                 if (investType == "Savings") itemTitle.ifBlank { "Savings" } else investType
                             }
@@ -591,7 +708,7 @@ fun AddExpenseSheet(
                         } else {
                             chosenDay.toCalendar().timeInMillis
                         }
-                        onSave(amt, finalCategory, noteText, activeBucket, timestamp, isRecurring)
+                        onSave(amt, finalCategory, noteText, finalBucket, timestamp, isRecurring)
                     }
                 },
                 modifier = Modifier

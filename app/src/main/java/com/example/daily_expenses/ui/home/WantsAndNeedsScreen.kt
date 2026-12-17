@@ -65,13 +65,15 @@ fun WantsAndNeedsScreen(
     onAddNeed: () -> Unit,
     onAddWant: () -> Unit,
     onAddInvestSave: () -> Unit = {},
+    onAddGoalTopUp: () -> Unit = {},
     onOpenBudgetAndIncome: () -> Unit = {}
 ) {
     val selectedMonth by viewModel.selectedMonth.collectAsState()
     val budgetPlan by viewModel.budgetPlan.collectAsState()
     val needsItems by viewModel.needsItems.collectAsState()
     val wantsItems by viewModel.wantsItems.collectAsState()
-    val investSaveItems by viewModel.investSaveItems.collectAsState()
+    val investmentItems by viewModel.investmentItems.collectAsState()
+    val savingsItems by viewModel.savingsItems.collectAsState()
     val dailyNeedsSpent by viewModel.dailyNeedsSpent.collectAsState()
     val dailyWantsSpent by viewModel.dailyWantsSpent.collectAsState()
     val prevUnsorted by viewModel.previousMonthUnsortedItems.collectAsState()
@@ -278,10 +280,24 @@ fun WantsAndNeedsScreen(
             ) {
                 // NEEDS Section
                 item {
+                    val needsSpentTotal = needsRaw + allocation.wantsOverflowToNeeds
+                    val needsOverage = (needsSpentTotal - budgetPlan.needsBudget).coerceAtLeast(0.0)
+                    val needsWarning = if (budgetPlan.needsBudget > 0 && needsSpentTotal >= budgetPlan.needsBudget) {
+                        if (needsOverage > 0) {
+                            "No money left for needs — ${formatCurrency(needsOverage)} over your Needs budget."
+                        } else {
+                            "No money left for needs — your Needs budget is exhausted."
+                        }
+                    } else {
+                        null
+                    }
+
                     BucketChecklistSection(
                         headerLabel = "NEEDS",
                         budget = budgetPlan.needsBudget,
                         extraDailySpent = dailyNeedsSpent + allocation.wantsOverflowToNeeds,
+                        clampLeftAtZero = true,
+                        warningMessage = needsWarning,
                         subtitleSuffix = if (allocation.wantsOverflowToNeeds > 0) {
                             " · includes ${formatCurrency(allocation.wantsOverflowToNeeds)} from Wants"
                         } else {
@@ -335,9 +351,9 @@ fun WantsAndNeedsScreen(
                     )
                 }
 
-                // INVEST & SAVE (30%) Checklist Section (User enters exact amounts just like Needs & Wants)
+                // INVESTMENTS (30%) Checklist Section (EF + Mutual Funds only)
                 item {
-                    val isLegacySingleMode = budgetPlan.investmentSorted && investSaveItems.isEmpty()
+                    val isLegacySingleMode = budgetPlan.investmentSorted && investmentItems.isEmpty()
 
                     if (isLegacySingleMode) {
                         InvestmentCard(
@@ -357,17 +373,17 @@ fun WantsAndNeedsScreen(
                         )
                     } else {
                         BucketChecklistSection(
-                            headerLabel = "INVEST & SAVE (${budgetPlan.investmentRatio}%)",
+                            headerLabel = "INVESTMENTS (${budgetPlan.investmentRatio}%)",
                             budget = budgetPlan.investmentBudget,
-                            items = investSaveItems,
-                            addLabel = "+ Add invest / save",
+                            items = investmentItems,
+                            addLabel = "+ Add investment",
                             onToggleItem = { toggled ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 val becomingSorted = !toggled.isSorted
-                                val remainingUnsorted = investSaveItems.count { !it.isSorted && it.id != toggled.id }
+                                val remainingUnsorted = investmentItems.count { !it.isSorted && it.id != toggled.id }
                                 viewModel.toggleExpenseSorted(toggled)
-                                if (becomingSorted && investSaveItems.isNotEmpty() && remainingUnsorted == 0) {
-                                    triggerCelebration("MashaAllah — all ${selectedMonth.shortMonthName} Invest & Save sorted!")
+                                if (becomingSorted && investmentItems.isNotEmpty() && remainingUnsorted == 0) {
+                                    triggerCelebration("MashaAllah — all ${selectedMonth.shortMonthName} Investments sorted!")
                                 } else if (becomingSorted) {
                                     triggerCelebration("MashaAllah — ${toggled.category} sorted!")
                                 }
@@ -377,6 +393,15 @@ fun WantsAndNeedsScreen(
                             onAddClick = onAddInvestSave
                         )
                     }
+                }
+
+                // GOALS / SINKING FUNDS (10%) Read-Only Accumulated Section
+                item {
+                    ReadOnlyGoalsSection(
+                        headerLabel = "GOALS (${budgetPlan.goalsRatio}%)",
+                        budget = budgetPlan.goalsBudget,
+                        items = savingsItems
+                    )
                 }
 
                 // Multi-Month EF & Savings Goals Progress Card
@@ -419,10 +444,10 @@ fun WantsAndNeedsScreen(
         }
 
         contributeGoal?.let { goal ->
-            val sortedInvestSave = investSaveItems.sumOf { it.amount }
+            val sortedGoals = savingsItems.sumOf { it.amount }
             ContributeSavingsGoalDialog(
                 goal = goal,
-                suggestedAmount = (budgetPlan.investmentBudget - sortedInvestSave).coerceAtLeast(0.0),
+                suggestedAmount = (budgetPlan.goalsBudget - sortedGoals).coerceAtLeast(0.0),
                 onDismiss = { contributeGoal = null },
                 onSave = { amount, note ->
                     viewModel.addSavingsContribution(goal.name, amount, note)
@@ -524,6 +549,183 @@ private fun QuietCelebrationOverlay(
     }
 }
 
+@Composable
+private fun ReadOnlyGoalsSection(
+    headerLabel: String,
+    budget: Double,
+    items: List<Expense>
+) {
+    val sortedItems = items.filter { it.isSorted }
+    val sortedTotal = sortedItems.sumOf { it.amount }
+    val rawLeft = budget - sortedTotal
+    val left = rawLeft.coerceAtLeast(0.0)
+    val isExhausted = budget > 0 && sortedTotal >= budget
+    val overage = (sortedTotal - budget).coerceAtLeast(0.0)
+    val progress = if (budget > 0) (sortedTotal / budget).toFloat().coerceIn(0f, 1f) else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = tween(durationMillis = 500),
+        label = "goals_bucket_progress"
+    )
+
+    val groupedGoals = remember(sortedItems) {
+        sortedItems
+            .groupBy { it.category.trim().lowercase() }
+            .values
+            .map { group ->
+                Triple(
+                    group.first().category.trim().ifBlank { "Goal" },
+                    group.sumOf { it.amount },
+                    group.size
+                )
+            }
+            .sortedByDescending { it.second }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = headerLabel,
+                style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = if (budget > 0) {
+                    "${formatCurrency(left)} left"
+                } else {
+                    "${formatCurrency(sortedTotal)} sorted"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.outline)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(if (isExhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = if (budget > 0 && sortedTotal >= budget) {
+                "${formatCurrency(budget)} sorted"
+            } else {
+                "${formatCurrency(sortedTotal)} sorted of ${formatCurrency(budget)}"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        if (isExhausted) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = "Goals budget exhausted",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (overage > 0) {
+                            "No money left for goals — ${formatCurrency(overage)} over your Goals budget."
+                        } else {
+                            "No money left for goals — your Goals budget is exhausted."
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (groupedGoals.isEmpty()) {
+                    Text(
+                        text = "Log goal top-ups using the Goal category on the Home expense sheet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+                    )
+                } else {
+                    groupedGoals.forEachIndexed { index, (name, total, count) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (count > 1) {
+                                    Text(
+                                        text = "$count top-ups this month",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatCurrency(total),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (index < groupedGoals.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 18.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BucketChecklistSection(
@@ -541,7 +743,8 @@ private fun BucketChecklistSection(
     onDeleteItem: (Expense) -> Unit,
     onAddClick: () -> Unit
 ) {
-    val sortedTotal = items.filter { it.isSorted }.sumOf { it.amount } + extraDailySpent
+    val plannedSorted = items.filter { it.isSorted }.sumOf { it.amount }
+    val sortedTotal = plannedSorted + extraDailySpent
     val rawLeft = budget - sortedTotal
     val left = if (clampLeftAtZero) rawLeft.coerceAtLeast(0.0) else rawLeft
     val progress = if (budget > 0) (sortedTotal / budget).toFloat().coerceIn(0f, 1f) else 0f
@@ -594,10 +797,15 @@ private fun BucketChecklistSection(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        val subtitleText = if (clampLeftAtZero && budget > 0 && sortedTotal >= budget) {
-            "${formatCurrency(budget)} sorted"
+        val dailyBreakdown = if (extraDailySpent > 0) {
+            " (${formatCurrency(plannedSorted)} planned + ${formatCurrency(extraDailySpent)} daily)"
         } else {
-            "${formatCurrency(sortedTotal)} sorted of ${formatCurrency(budget)}$subtitleSuffix"
+            ""
+        }
+        val subtitleText = if (clampLeftAtZero && budget > 0 && sortedTotal >= budget) {
+            "${formatCurrency(budget)} sorted$dailyBreakdown"
+        } else {
+            "${formatCurrency(sortedTotal)} sorted of ${formatCurrency(budget)}$dailyBreakdown$subtitleSuffix"
         }
 
         Text(
@@ -914,9 +1122,9 @@ private fun SavingsGoalsOverviewCard(
                 } else {
                     savingsGoals.forEach { goal ->
                         val savedSoFar = savingsProgressByGoal[goal.name.trim().lowercase()] ?: 0.0
-                        val progress = (savedSoFar / goal.targetAmount).toFloat().coerceIn(0f, 1f)
+                        val hasTarget = goal.targetAmount > 0.0
+                        val progress = if (hasTarget) (savedSoFar / goal.targetAmount).toFloat().coerceIn(0f, 1f) else 0f
                         Surface(
-                            onClick = { onContributeGoal(goal) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.background,
@@ -935,46 +1143,44 @@ private fun SavingsGoalsOverviewCard(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "${formatCurrency(savedSoFar)} / ${formatCurrency(goal.targetAmount)}",
+                                        text = if (hasTarget) {
+                                            "${formatCurrency(savedSoFar)} / ${formatCurrency(goal.targetAmount)}"
+                                        } else {
+                                            formatCurrency(savedSoFar)
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    IconButton(
-                                        onClick = { onDeleteGoal(goal) },
-                                        modifier = Modifier.size(26.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = "Delete goal ${goal.name}",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.outline)
-                                ) {
+                                if (hasTarget) {
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(progress)
-                                            .fillMaxHeight()
+                                            .fillMaxWidth()
+                                            .height(5.dp)
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
+                                            .background(MaterialTheme.colorScheme.outline)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(progress)
+                                                .fillMaxHeight()
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (savedSoFar >= goal.targetAmount) {
+                                            "Goal reached — MashaAllah!"
+                                        } else {
+                                            "All-time saved"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (savedSoFar >= goal.targetAmount) "Goal reached — MashaAllah!" else "Tap to add this month's top-up",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }
@@ -1210,8 +1416,10 @@ fun MonthlyBudgetScreenDialog(
         needs: Double,
         wants: Double,
         investment: Double,
+        goals: Double,
         needsRatio: Int,
         investmentRatio: Int,
+        goalsRatio: Int,
         wantsRatio: Int
     ) -> Unit
 ) {
@@ -1223,6 +1431,9 @@ fun MonthlyBudgetScreenDialog(
     }
     var investRatioText by remember {
         mutableStateOf(currentPlan.investmentRatio.toString())
+    }
+    var goalsRatioText by remember {
+        mutableStateOf(currentPlan.goalsRatio.toString())
     }
     var wantsRatioText by remember {
         mutableStateOf(currentPlan.wantsRatio.toString())
@@ -1236,27 +1447,36 @@ fun MonthlyBudgetScreenDialog(
     var investText by remember(currentPlan.investmentBudget) {
         mutableStateOf(if (currentPlan.investmentBudget > 0) currentPlan.investmentBudget.toLong().toString() else "")
     }
+    var goalsText by remember(currentPlan.goalsBudget) {
+        mutableStateOf(if (currentPlan.goalsBudget > 0) currentPlan.goalsBudget.toLong().toString() else "")
+    }
     var showCustomRatioRow by remember {
         mutableStateOf(
-            currentPlan.needsRatio != 50 || currentPlan.investmentRatio != 30 || currentPlan.wantsRatio != 20
+            currentPlan.needsRatio != 45 ||
+                currentPlan.investmentRatio != 30 ||
+                currentPlan.goalsRatio != 10 ||
+                currentPlan.wantsRatio != 15
         )
     }
 
-    val nRatio = needsRatioText.toIntOrNull() ?: 50
+    val nRatio = needsRatioText.toIntOrNull() ?: 45
     val iRatio = investRatioText.toIntOrNull() ?: 30
-    val wRatio = wantsRatioText.toIntOrNull() ?: 20
+    val gRatio = goalsRatioText.toIntOrNull() ?: 10
+    val wRatio = wantsRatioText.toIntOrNull() ?: 15
 
     val incomeVal = incomeText.toDoubleOrNull() ?: 0.0
     val needsVal = needsText.toDoubleOrNull() ?: 0.0
     val wantsVal = wantsText.toDoubleOrNull() ?: 0.0
     val investVal = investText.toDoubleOrNull() ?: 0.0
-    val totalAllocated = needsVal + wantsVal + investVal
+    val goalsVal = goalsText.toDoubleOrNull() ?: 0.0
+    val totalAllocated = needsVal + investVal + goalsVal + wantsVal
     val allocatedPct = if (incomeVal > 0) ((totalAllocated / incomeVal) * 100).toInt() else if (totalAllocated > 0) 100 else 0
 
-    fun recalculateFromIncomeAndRatios(inc: Double, nr: Int, ir: Int, wr: Int) {
+    fun recalculateFromIncomeAndRatios(inc: Double, nr: Int, ir: Int, gr: Int, wr: Int) {
         if (inc > 0) {
             needsText = (inc * (nr / 100.0)).toLong().toString()
             investText = (inc * (ir / 100.0)).toLong().toString()
+            goalsText = (inc * (gr / 100.0)).toLong().toString()
             wantsText = (inc * (wr / 100.0)).toLong().toString()
         }
     }
@@ -1326,17 +1546,18 @@ fun MonthlyBudgetScreenDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = if (showCustomRatioRow) "Use 50/30/20" else "Custom ratio",
+                            text = if (showCustomRatioRow) "Use 45/30/10/15" else "Custom ratio",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 textDecoration = TextDecoration.Underline
                             ),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clickable {
                                 if (showCustomRatioRow) {
-                                    needsRatioText = "50"
+                                    needsRatioText = "45"
                                     investRatioText = "30"
-                                    wantsRatioText = "20"
-                                    recalculateFromIncomeAndRatios(incomeVal, 50, 30, 20)
+                                    goalsRatioText = "10"
+                                    wantsRatioText = "15"
+                                    recalculateFromIncomeAndRatios(incomeVal, 45, 30, 10, 15)
                                     showCustomRatioRow = false
                                 } else {
                                     showCustomRatioRow = true
@@ -1369,7 +1590,7 @@ fun MonthlyBudgetScreenDialog(
                                     val clean = value.filter { it.isDigit() }
                                     incomeText = clean
                                     val inc = clean.toDoubleOrNull() ?: 0.0
-                                    recalculateFromIncomeAndRatios(inc, nRatio, iRatio, wRatio)
+                                    recalculateFromIncomeAndRatios(inc, nRatio, iRatio, gRatio, wRatio)
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1455,7 +1676,7 @@ fun MonthlyBudgetScreenDialog(
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RatioPillField(
@@ -1464,7 +1685,7 @@ fun MonthlyBudgetScreenDialog(
                                 onValueChange = { v ->
                                     val clean = v.filter { it.isDigit() }.take(3)
                                     needsRatioText = clean
-                                    recalculateFromIncomeAndRatios(incomeVal, clean.toIntOrNull() ?: 0, iRatio, wRatio)
+                                    recalculateFromIncomeAndRatios(incomeVal, clean.toIntOrNull() ?: 0, iRatio, gRatio, wRatio)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -1474,7 +1695,17 @@ fun MonthlyBudgetScreenDialog(
                                 onValueChange = { v ->
                                     val clean = v.filter { it.isDigit() }.take(3)
                                     investRatioText = clean
-                                    recalculateFromIncomeAndRatios(incomeVal, nRatio, clean.toIntOrNull() ?: 0, wRatio)
+                                    recalculateFromIncomeAndRatios(incomeVal, nRatio, clean.toIntOrNull() ?: 0, gRatio, wRatio)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            RatioPillField(
+                                label = "Goals %",
+                                value = goalsRatioText,
+                                onValueChange = { v ->
+                                    val clean = v.filter { it.isDigit() }.take(3)
+                                    goalsRatioText = clean
+                                    recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, clean.toIntOrNull() ?: 0, wRatio)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -1484,7 +1715,7 @@ fun MonthlyBudgetScreenDialog(
                                 onValueChange = { v ->
                                     val clean = v.filter { it.isDigit() }.take(3)
                                     wantsRatioText = clean
-                                    recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, clean.toIntOrNull() ?: 0)
+                                    recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, gRatio, clean.toIntOrNull() ?: 0)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -1493,7 +1724,7 @@ fun MonthlyBudgetScreenDialog(
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Fills the split below using $nRatio / $iRatio / $wRatio. You can edit any percentage or amount.",
+                        text = "Fills the split below using $nRatio / $iRatio / $gRatio / $wRatio. You can edit any percentage or amount.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1502,9 +1733,10 @@ fun MonthlyBudgetScreenDialog(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── 3-segment proportional bar (Needs / Investment / Wants) ─────
+            // ── 4-segment proportional bar (Needs / Investments / Goals / Wants) ─
             val nWeight = if (totalAllocated > 0) (needsVal / totalAllocated).toFloat().coerceAtLeast(0.05f) else (nRatio / 100f).coerceAtLeast(0.05f)
             val iWeight = if (totalAllocated > 0) (investVal / totalAllocated).toFloat().coerceAtLeast(0.05f) else (iRatio / 100f).coerceAtLeast(0.05f)
+            val gWeight = if (totalAllocated > 0) (goalsVal / totalAllocated).toFloat().coerceAtLeast(0.05f) else (gRatio / 100f).coerceAtLeast(0.05f)
             val wWeight = if (totalAllocated > 0) (wantsVal / totalAllocated).toFloat().coerceAtLeast(0.05f) else (wRatio / 100f).coerceAtLeast(0.05f)
 
             Row(
@@ -1527,6 +1759,12 @@ fun MonthlyBudgetScreenDialog(
                 )
                 Box(
                     modifier = Modifier
+                        .weight(gWeight)
+                        .fillMaxHeight()
+                        .background(extras.categories.getOrElse(3) { MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) })
+                )
+                Box(
+                    modifier = Modifier
                         .weight(wWeight)
                         .fillMaxHeight()
                         .background(extras.categories.getOrElse(2) { MaterialTheme.colorScheme.tertiary })
@@ -1535,7 +1773,7 @@ fun MonthlyBudgetScreenDialog(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── Needs / Investment / Wants Split Card ───────────────────────
+            // ── Needs / Investments / Goals / Wants Split Card ──────────────
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
@@ -1550,7 +1788,7 @@ fun MonthlyBudgetScreenDialog(
                         onRatioChange = { v ->
                             val clean = v.filter { it.isDigit() }.take(3)
                             needsRatioText = clean
-                            recalculateFromIncomeAndRatios(incomeVal, clean.toIntOrNull() ?: 0, iRatio, wRatio)
+                            recalculateFromIncomeAndRatios(incomeVal, clean.toIntOrNull() ?: 0, iRatio, gRatio, wRatio)
                         },
                         value = needsText,
                         onValueChange = { needsText = it.filter { c -> c.isDigit() } }
@@ -1559,15 +1797,29 @@ fun MonthlyBudgetScreenDialog(
 
                     BudgetBucketInputRow(
                         dotColor = extras.categories.getOrElse(1) { MaterialTheme.colorScheme.secondary },
-                        title = "Investment",
+                        title = "Investments",
                         ratioValue = investRatioText,
                         onRatioChange = { v ->
                             val clean = v.filter { it.isDigit() }.take(3)
                             investRatioText = clean
-                            recalculateFromIncomeAndRatios(incomeVal, nRatio, clean.toIntOrNull() ?: 0, wRatio)
+                            recalculateFromIncomeAndRatios(incomeVal, nRatio, clean.toIntOrNull() ?: 0, gRatio, wRatio)
                         },
                         value = investText,
                         onValueChange = { investText = it.filter { c -> c.isDigit() } }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                    BudgetBucketInputRow(
+                        dotColor = extras.categories.getOrElse(3) { MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) },
+                        title = "Goals",
+                        ratioValue = goalsRatioText,
+                        onRatioChange = { v ->
+                            val clean = v.filter { it.isDigit() }.take(3)
+                            goalsRatioText = clean
+                            recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, clean.toIntOrNull() ?: 0, wRatio)
+                        },
+                        value = goalsText,
+                        onValueChange = { goalsText = it.filter { c -> c.isDigit() } }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
@@ -1578,7 +1830,7 @@ fun MonthlyBudgetScreenDialog(
                         onRatioChange = { v ->
                             val clean = v.filter { it.isDigit() }.take(3)
                             wantsRatioText = clean
-                            recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, clean.toIntOrNull() ?: 0)
+                            recalculateFromIncomeAndRatios(incomeVal, nRatio, iRatio, gRatio, clean.toIntOrNull() ?: 0)
                         },
                         value = wantsText,
                         onValueChange = { wantsText = it.filter { c -> c.isDigit() } }
@@ -1624,14 +1876,17 @@ fun MonthlyBudgetScreenDialog(
                             incomeText = if (previousPlan.income > 0) previousPlan.income.toLong().toString() else ""
                             needsRatioText = previousPlan.needsRatio.toString()
                             investRatioText = previousPlan.investmentRatio.toString()
+                            goalsRatioText = previousPlan.goalsRatio.toString()
                             wantsRatioText = previousPlan.wantsRatio.toString()
                             needsText = previousPlan.needsBudget.toLong().toString()
                             wantsText = previousPlan.wantsBudget.toLong().toString()
                             investText = previousPlan.investmentBudget.toLong().toString()
+                            goalsText = previousPlan.goalsBudget.toLong().toString()
                         } else {
                             incomeText = "120000"
                             needsText = (120000 * (nRatio / 100.0)).toLong().toString()
                             investText = (120000 * (iRatio / 100.0)).toLong().toString()
+                            goalsText = (120000 * (gRatio / 100.0)).toLong().toString()
                             wantsText = (120000 * (wRatio / 100.0)).toLong().toString()
                         }
                     }
@@ -1644,8 +1899,9 @@ fun MonthlyBudgetScreenDialog(
                 onClick = {
                     val finalNeeds = if (needsVal > 0) needsVal else incomeVal * (nRatio / 100.0)
                     val finalInvest = if (investVal > 0) investVal else incomeVal * (iRatio / 100.0)
+                    val finalGoals = if (goalsVal > 0) goalsVal else incomeVal * (gRatio / 100.0)
                     val finalWants = if (wantsVal > 0) wantsVal else incomeVal * (wRatio / 100.0)
-                    onSave(incomeVal, finalNeeds, finalWants, finalInvest, nRatio, iRatio, wRatio)
+                    onSave(incomeVal, finalNeeds, finalWants, finalInvest, finalGoals, nRatio, iRatio, gRatio, wRatio)
                 },
                 modifier = Modifier
                     .fillMaxWidth()

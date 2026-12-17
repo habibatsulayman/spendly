@@ -22,7 +22,7 @@ I started learning about personal finance last year after noticing that my salar
 
 1. **Log an expense in a few seconds**, so I actually do it every day.
 2. **See the month at a glance**, without digging through menus.
-3. **Plan the month with the 50:30:20 rule**, and tick things off as I sort them, so the budget updates as I go.
+3. **Plan the month with the 45:30:10:15 rule**, and tick things off as I sort them, so the budget updates as I go.
 
 Because I am the only user I had to design for, I could make strong choices: no accounts, no bank syncing, no clutter, and amounts shown in naira (₦).
 
@@ -37,9 +37,9 @@ Because I am the only user I had to design for, I could make strong choices: no 
 | **Daily spending & balance overview** | Track today's total on Home alongside live **Needs** and **Wants** remaining balances, logging streaks, quick-log chips, and past-day logging. |
 | **Daily reminders & reflections** | Rotating reflections on mindful spending and charity, plus a customizable daily log reminder notification. |
 | **Quick add keypad & Undo** | Log expenses or income using a custom number pad, category chips, date selector, and optional notes — with **Undo** support after deletions. |
-| **Budget & Income** | Log income streams and automatically split your monthly budget using the **50:30:20** rule or custom ratios. |
-| **Wants, Needs & Goal tracking** | Monthly checklist for Needs (including recurring items), Wants, Investments, and multi-month Savings goals with cumulative progress tracking. |
-| **Insights & History** | Monthly spending totals, spending pace, category breakdown chart, searchable/filterable transactions with **CSV export**, and past-month comparisons. |
+| **Budget & Income** | Log income streams and automatically split your monthly budget using the **45:30:10:15** rule or custom ratios. |
+| **Wants, Needs & Goal tracking** | Monthly checklists for Needs (including recurring items), Investments, Goals (also loggable from the Add Expense sheet), and Wants with cumulative goal progress tracking. |
+| **Insights & History** | Monthly spending totals, spending pace, category breakdown chart, searchable transactions with **All / Needs / Wants** & category filters, **CSV export**, and past-month comparisons. |
 | **Privacy & Local Backup** | **Privacy mode** (`₦•••••`) to hide balances on screen, plus 1-tap **JSON export/restore** from Settings. |
 | **Light & Dark themes** | Warm beige with forest & sage accents in light mode, and deep forest with sage accents in dark mode. |
 
@@ -47,24 +47,27 @@ Because I am the only user I had to design for, I could make strong choices: no 
 
 ## How the budget works
 
-By default, Spendly uses the **50:30:20** rule (**Needs : Investment : Wants**), or you can switch to a **custom ratio** if you prefer your own percentage split:
+By default, Spendly uses a **45:30:10:15** split (**Needs : Investments : Goals : Wants**), or you can switch to a **custom ratio** if you prefer your own percentages:
 
-- **50% Needs** (or custom %): rent, food, transport, data, personal care, sadaqah, and anything you cannot skip
-- **30% Investment** (or custom %): savings and investing, set aside first
-- **20% Wants** (or custom %): things you would like but could live without
+- **45% Needs** (or custom %): essential living expenses and fixed monthly commitments
+- **30% Investments** (or custom %): long-term savings and investments
+- **10% Goals** (or custom %): multi-month sinking funds and savings goals
+- **15% Wants** (or custom %): discretionary and flex spending
 
-You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Other`) on the **Budget & Income** screen as money comes in—or set a monthly budget directly—and Spendly automatically calculates each bucket. Example with a monthly income of ₦55,000 (`₦50,000 Salary` + `₦5,000 Gift / Dash`) on the default 50:30:20 split:
+You can log income streams on the **Budget & Income** screen as money comes in—or set a monthly budget directly—and Spendly automatically calculates each bucket:
 
-| Category | Share | Budget |
+| Bucket | Share | Example (₦100,000) |
 | --- | --- | --- |
-| Needs | 50% | ₦27,500 |
-| Investment | 30% | ₦16,500 |
-| Wants | 20% | ₦11,000 |
+| Needs | 45% | ₦45,000 |
+| Investments | 30% | ₦30,000 |
+| Goals | 10% | ₦10,000 |
+| Wants | 15% | ₦15,000 |
 
-**Left = budget minus the total of items you have ticked as sorted (plus daily expenses in that bucket).**
+**Left = bucket budget minus the total of sorted checklist items and daily expenses in that bucket.**
 
 - Essential daily categories deduct from **Needs**, while discretionary spending deducts from **Wants** (with automatic overflow protection into **Needs** if **Wants** is exhausted).
-- Once **Investment** items are ticked as sorted, they are included in monthly spending totals and history.
+- Logging a **Goal** from the Add Expense sheet deducts from **Goals** and updates that goal's progress tracker automatically.
+- Once **Investments** items are ticked as sorted, they are included in monthly totals and history.
 
 ---
 
@@ -73,9 +76,9 @@ You can log individual income streams (`Salary`, `Gift / Dash`, `Side Gig`, `Oth
 | Screen | Purpose |
 | --- | --- |
 | **Home** | Daily summary, remaining **Needs/Wants** balances, logging streak, quick-log chips, and daily transactions |
-| **Budget & Income** | Monthly income streams, 50:30:20 / custom ratio split, and budget editing |
-| **Wants & Needs** | Monthly checklists for Needs, Wants, Investment, and multi-month Savings goals |
-| **Insights** | Monthly totals, spending pace, category breakdown chart, filterable transactions with CSV export, and past-month history |
+| **Budget & Income** | Monthly income streams, 45:30:10:15 / custom ratio split, and budget editing |
+| **Wants & Needs** | Monthly checklists for Needs, Investments, Goals, and Wants with multi-month goal progress |
+| **Insights** | Monthly totals, spending pace, category breakdown chart, Needs/Wants/category-filterable transactions with CSV export, and past-month history |
 
 Navigation has four tabs: **Home**, **Budget & Income**, **Wants & Needs**, and **Insights**.
 
@@ -133,7 +136,7 @@ Spendly/
 │       ├── java/com/example/daily_expenses/
 │       │   ├── data/
 │       │   │   ├── local/        # Room Entity (Expense), ExpenseDao, SpendlyDatabase
-│       │   │   ├── model/        # BudgetBucket (50:30:20), CategoryHelper, MonthlyAggregate
+│       │   │   ├── model/        # BudgetBucket (45:30:10:15), CategoryHelper, MonthlyAggregate
 │       │   │   └── repository/   # ExpenseRepository
 │       │   ├── ui/
 │       │   │   ├── home/         # HomeScreen, IncomeScreen, WantsAndNeedsScreen, AddExpenseSheet, HomeViewModel
@@ -174,7 +177,7 @@ All data stays locally on your device via Room and `SharedPreferences`. There ar
 ## Roadmap
 
 - [x] Daily expense logging, quick-log chips, and past-day selection
-- [x] 50:30:20 & custom ratio monthly budgeting
+- [x] 45:30:10:15 & custom ratio monthly budgeting
 - [x] Wants & Needs checklists, recurring items, and multi-month goal tracking
 - [x] Insights with category breakdown, transaction filtering, and CSV export
 - [x] Privacy mode, daily reminders, and local JSON backup/restore

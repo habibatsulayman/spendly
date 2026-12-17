@@ -144,7 +144,7 @@ fun IncomeScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${budgetPlan.needsRatio}/${budgetPlan.investmentRatio}/${budgetPlan.wantsRatio} split",
+                                    text = "${budgetPlan.needsRatio}/${budgetPlan.investmentRatio}/${budgetPlan.goalsRatio}/${budgetPlan.wantsRatio} split",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -170,22 +170,36 @@ fun IncomeScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IncomeSplitItem(
-                                    label = "Needs (${budgetPlan.needsRatio}%)",
-                                    amount = budgetPlan.needsBudget
-                                )
-                                IncomeSplitItem(
-                                    label = "Invest (${budgetPlan.investmentRatio}%)",
-                                    amount = budgetPlan.investmentBudget
-                                )
-                                IncomeSplitItem(
-                                    label = "Wants (${budgetPlan.wantsRatio}%)",
-                                    amount = budgetPlan.wantsBudget
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    IncomeSplitItem(
+                                        label = "Needs (${budgetPlan.needsRatio}%)",
+                                        amount = budgetPlan.needsBudget
+                                    )
+                                    IncomeSplitItem(
+                                        label = "Invest (${budgetPlan.investmentRatio}%)",
+                                        amount = budgetPlan.investmentBudget
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    IncomeSplitItem(
+                                        label = "Goals (${budgetPlan.goalsRatio}%)",
+                                        amount = budgetPlan.goalsBudget
+                                    )
+                                    IncomeSplitItem(
+                                        label = "Wants (${budgetPlan.wantsRatio}%)",
+                                        amount = budgetPlan.wantsBudget
+                                    )
+                                }
                             }
                         }
                     }
@@ -392,8 +406,8 @@ fun IncomeScreen(
             },
             onDeleteIncome = { viewModel.deleteExpense(it) },
             onDismiss = { showEditBudgetScreen = false },
-            onSave = { inc, n, w, inv, nRatio, iRatio, wRatio ->
-                viewModel.saveBudgetPlanForSelectedMonth(inc, n, w, inv, nRatio, iRatio, wRatio)
+            onSave = { inc, n, w, inv, goals, nRatio, iRatio, gRatio, wRatio ->
+                viewModel.saveBudgetPlanForSelectedMonth(inc, n, w, inv, goals, nRatio, iRatio, gRatio, wRatio)
                 showEditBudgetScreen = false
             }
         )

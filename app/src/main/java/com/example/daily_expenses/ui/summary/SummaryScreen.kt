@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.daily_expenses.data.local.Expense
+import com.example.daily_expenses.data.model.CategoryHelper
 import com.example.daily_expenses.data.model.MonthlyAggregate
 import com.example.daily_expenses.ui.home.HomeViewModel
 import com.example.daily_expenses.ui.home.LocalPrivacyMode
@@ -288,6 +289,7 @@ private fun MonthlyTransactionsScreenDialog(
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("EEE, d MMM · h:mm a", Locale.getDefault()) }
     var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var selectedBucketFilter by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
 
     val availableCategories = remember(transactions) {
@@ -298,10 +300,15 @@ private fun MonthlyTransactionsScreenDialog(
             .map { it.key }
     }
 
-    val filteredTransactions = remember(transactions, selectedCategory, searchQuery) {
+    val filteredTransactions = remember(transactions, selectedCategory, selectedBucketFilter, searchQuery) {
         val q = searchQuery.trim().lowercase()
         transactions.filter { item ->
             val mappedCategory = categoryMapper(item)
+            val matchesBucket = when (selectedBucketFilter) {
+                "Needs" -> item.bucket == "Needs" || (item.bucket == "Expense" && CategoryHelper.isDailyNeedExpense(item))
+                "Wants" -> item.bucket == "Wants" || (item.bucket == "Expense" && !CategoryHelper.isDailyNeedExpense(item))
+                else -> true
+            }
             val matchesCategory = selectedCategory == null ||
                 mappedCategory.equals(selectedCategory, ignoreCase = true)
             val matchesQuery = q.isEmpty() ||
@@ -309,14 +316,14 @@ private fun MonthlyTransactionsScreenDialog(
                 item.description.lowercase().contains(q) ||
                 mappedCategory.lowercase().contains(q) ||
                 item.bucket.lowercase().contains(q)
-            matchesCategory && matchesQuery
+            matchesBucket && matchesCategory && matchesQuery
         }
     }
 
     val displayedTotal = remember(filteredTransactions) {
         filteredTransactions.sumOf { it.amount }
     }
-    val isFiltered = selectedCategory != null || searchQuery.isNotBlank()
+    val isFiltered = selectedCategory != null || selectedBucketFilter != null || searchQuery.isNotBlank()
 
     val createCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -507,6 +514,38 @@ private fun MonthlyTransactionsScreenDialog(
                                     .size(18.dp)
                                     .clip(CircleShape)
                                     .clickable { searchQuery = "" }
+                            )
+                        }
+                    }
+                }
+
+                // ── Needs / Wants Filter Chips ──────────────────────────────
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(null to "All", "Needs" to "Needs", "Wants" to "Wants").forEach { (bucketKey, label) ->
+                        val isSelected = selectedBucketFilter == bucketKey
+                        Surface(
+                            onClick = {
+                                selectedBucketFilter = if (bucketKey != null && isSelected) null else bucketKey
+                            },
+                            shape = RoundedCornerShape(100.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                            )
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                             )
                         }
                     }

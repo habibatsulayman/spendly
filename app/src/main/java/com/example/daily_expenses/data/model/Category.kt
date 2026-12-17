@@ -12,9 +12,10 @@ enum class BudgetBucket(
     val subtitle: String,
     val icon: ImageVector
 ) {
-    NEEDS("Needs", 0.50f, "50% of income", Icons.Default.Home),
+    NEEDS("Needs", 0.45f, "45% of income", Icons.Default.Home),
     INVESTMENT("Investment", 0.30f, "30% of income", Icons.Default.Savings),
-    WANTS("Wants", 0.20f, "20% of income", Icons.Default.ShoppingBag);
+    GOALS("Goals", 0.10f, "10% of income", Icons.Default.Flag),
+    WANTS("Wants", 0.15f, "15% of income", Icons.Default.ShoppingBag);
 
     companion object {
         fun fromString(value: String): BudgetBucket {
@@ -26,11 +27,14 @@ enum class BudgetBucket(
 object CategoryHelper {
     val predefinedCategories = listOf(
         "Food",
+        "Snacks",
         "Transport",
         "Data",
         "Personal Care",
         "Sadaqah",
+        "Debt",
         "Transfers",
+        "Goal",
         "Other"
     )
 
@@ -87,24 +91,40 @@ object CategoryHelper {
         return personalCareRegex.containsMatchIn(text)
     }
 
+    private val debtRegex = Regex("\\bdebt\\b", RegexOption.IGNORE_CASE)
+
+    fun isDebtExpense(expense: Expense): Boolean {
+        val text = "${expense.category} ${expense.description}"
+        return debtRegex.containsMatchIn(text)
+    }
+
     fun isDailyNeedExpense(expense: Expense): Boolean {
         if (expense.bucket != "Expense") return false
-        if (isSadaqahExpense(expense) || isPersonalCareExpense(expense)) return true
+        if (isSadaqahExpense(expense) ||
+            isPersonalCareExpense(expense) ||
+            isDebtExpense(expense) ||
+            isTransferExpense(expense)
+        ) return true
         return expense.category == "Food" ||
             expense.category == "Transport" ||
             expense.category == "Data" ||
             expense.category == "Personal Care" ||
-            expense.category == "Sadaqah"
+            expense.category == "Sadaqah" ||
+            expense.category == "Debt" ||
+            expense.category == "Transfers"
     }
 
     fun getIconForCategory(category: String): ImageVector {
         return when (category) {
             "Food", "Food & Dining" -> Icons.Default.Restaurant
+            "Snacks" -> Icons.Default.Fastfood
             "Transport" -> Icons.Default.DirectionsCar
             "Data", "Bills & Utilities" -> Icons.Default.Wifi
             "Personal Care" -> Icons.Default.Spa
             "Sadaqah" -> Icons.Default.VolunteerActivism
+            "Debt" -> Icons.Default.ReceiptLong
             "Transfers" -> Icons.Default.SwapHoriz
+            "Goal" -> Icons.Default.Flag
             "Shopping" -> Icons.Default.ShoppingBag
             else -> Icons.Default.MoreHoriz
         }
@@ -118,6 +138,9 @@ object CategoryHelper {
             "Data", "Bills & Utilities" -> 2
             "Personal Care" -> 3
             "Sadaqah" -> 3
+            "Debt" -> 4
+            "Goal" -> 5
+            "Snacks" -> 6
             "Transfers" -> 2
             else -> 3
         }
